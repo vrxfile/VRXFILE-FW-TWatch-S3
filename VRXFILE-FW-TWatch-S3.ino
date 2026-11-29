@@ -273,7 +273,13 @@ enum ScreenState {
   SCREEN_BT_PRESENTER = 39,
   SCREEN_COLOR_TABLE    = 40,
   SCREEN_RESISTOR_TABLE = 41,
-  SCREEN_VOLTAGE_DIVIDER = 42
+  SCREEN_VOLTAGE_DIVIDER = 42,
+  SCREEN_NOTE_CHART      = 43,
+  SCREEN_PCB_TRACE       = 44,
+  SCREEN_WIFI_SDR        = 45,
+  SCREEN_WIFI_CSI        = 46,
+  SCREEN_WIFI_AP         = 47,
+  SCREEN_NASA_EPIC       = 48
 };
 
 // Backlight states
@@ -332,8 +338,8 @@ struct CityMarker {
 // Global state variables
 ScreenState currentScreen  = SCREEN_MAIN_MENU;
 BacklightState blState     = BL_STATE_FULL;
-#define MAIN_MENU_PAGE_COUNT 5
-uint8_t mainMenuPage       = 0;                           // Current main menu page (0..4)
+#define MAIN_MENU_PAGE_COUNT 6
+uint8_t mainMenuPage       = 0;                           // Current main menu page (0..5)
 
 DateTimeRTC rtcTime        = {12, 0, 0, 21, 11, 2026, 6}; // Current time read from RTC
 DateTimeRTC editTime       = {12, 0, 0, 21, 11, 2026, 6}; // Editing buffer
@@ -350,6 +356,8 @@ uint32_t lastWakeTapMs     = 0;                           // Timestamp of last t
 uint8_t wakeTapCounter     = 0;                           // Tap counter for wake gesture (2x or 3x)
 bool waitingSecondTap      = false;                       // Waiting for repeat tap
 bool touchWasPressed       = false;                       // Finger hold flag (debounce)
+bool wakeBtnWasPressed     = false;                       // Hardware IO0 button edge/debounce flag
+uint32_t wakeBtnLastEdgeMs = 0;                           // Last IO0 button transition timestamp
 
 // State variables for Calendar screen
 uint8_t calMonth           = 11;                          // Displayed month (1..12)
@@ -391,6 +399,71 @@ uint8_t gpsFixPrns[12]           = {0};
 uint8_t gpsFixPrnCount           = 0;
 char gpsNmeaLine[104]            = {0};
 uint8_t gpsNmeaPos               = 0;
+
+// u-blox UBX binary protocol telemetry (UBX-MON-VER 0x0A 0x04 & UBX-MON-RF 0x0A 0x38)
+#define UBX_SYNC1                0xB5
+#define UBX_SYNC2                0x62
+#define UBX_CLASS_MON            0x0A
+#define UBX_ID_MON_VER           0x04
+#define UBX_ID_MON_RF            0x38
+#define UBX_RX_MAX_PAYLOAD       256
+
+struct UbxMonVerInfo {
+  bool valid;
+  char swVersion[31];
+  char hwVersion[11];
+  char protVer[24];
+  char modName[24];
+  char extSummary[32];
+  uint32_t lastRxMs;
+};
+
+struct UbxMonRfInfo {
+  bool valid;
+  uint8_t version;
+  uint8_t nBlocks;
+  uint8_t blockId;
+  uint8_t jammingState; // 0=Unknown, 1=OK, 2=Warning, 3=Critical
+  uint8_t antStatus;    // 0=INIT, 1=DONTKNOW, 2=OK, 3=SHORT, 4=OPEN
+  uint8_t antPower;     // 0=OFF, 1=ON, 2=DONTKNOW
+  uint16_t noisePerMS;
+  uint16_t agcCnt;      // 0..8191
+  uint8_t jamInd;       // 0..255
+  int8_t ofsI;
+  uint8_t magI;
+  int8_t ofsQ;
+  uint8_t magQ;
+  uint32_t lastRxMs;
+};
+
+enum UbxRxState : uint8_t {
+  UBX_RX_SYNC1   = 0,
+  UBX_RX_SYNC2   = 1,
+  UBX_RX_CLASS   = 2,
+  UBX_RX_ID      = 3,
+  UBX_RX_LEN_L   = 4,
+  UBX_RX_LEN_H   = 5,
+  UBX_RX_PAYLOAD = 6,
+  UBX_RX_CK_A    = 7,
+  UBX_RX_CK_B    = 8
+};
+
+UbxMonVerInfo gpsMonVer          = {false, "", "", "", "", "", 0};
+UbxMonRfInfo gpsMonRf            = {false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+UbxRxState ubxRxState            = UBX_RX_SYNC1;
+uint8_t ubxRxClass               = 0;
+uint8_t ubxRxId                  = 0;
+uint16_t ubxRxLen                = 0;
+uint16_t ubxRxIdx                = 0;
+uint8_t ubxRxCkA                 = 0;
+uint8_t ubxRxCkB                 = 0;
+uint8_t ubxRxPayload[UBX_RX_MAX_PAYLOAD];
+uint32_t lastGpsUbxVerPollMs     = 0;
+uint32_t lastGpsUbxRfPollMs      = 0;
+
+void resetGpsUbxState();
+void pollGpsUbxSystemInfo(bool force);
+void updateGPS();
 
 // State variables for Calc screen (5-page scientific calculator + base converter)
 bool calcSecondPage        = false;                       // Extended function pages flag
@@ -986,8 +1059,10 @@ SunActivityData sunData = {
 SunActivityView sunView            = SUN_VIEW_CURRENT;
 bool sunFetchPending               = false;
 
-// Structures and state variables for System info screen
-#define SYS_INFO_ROW_COUNT         20
+// Structures and state variables for System info screen (23 base rows + 6 GPS UBX rows when GPS is enabled)
+#define SYS_INFO_BASE_ROWS         23
+#define SYS_INFO_GPS_UBX_ROWS      6
+#define SYS_INFO_ROW_COUNT         29
 #define SYS_INFO_VISIBLE_ROWS      5
 
 struct SystemInfoRow {
@@ -1009,10 +1084,29 @@ struct Axp2101PowerInfo {
   uint8_t dcdcMask;
   uint8_t ldoMask0;
   uint8_t ldoMask1;
+  uint8_t reg15Vindpm;    // Reg 0x15: Input voltage limit control (VINDPM)
+  uint8_t reg16IinLim;    // Reg 0x16: Input current limit control (IINLIM)
+  uint8_t reg62IccChg;    // Reg 0x62: Charge current limit (ICC_CHG_SET)
 };
 
 SystemInfoRow sysInfoRows[SYS_INFO_ROW_COUNT];
 uint8_t sysInfoScrollOffset        = 0;
+uint8_t sysInfoActiveRows          = SYS_INFO_BASE_ROWS;
+
+// Forward declarations for audio and Turn 38 screens (Note chart, PCB trace width, Wi-Fi SDR)
+void startCwToneAudio(float freqHz, float gain);
+void stopCwToneAudio();
+void stopNoteChartTone();
+void startWifiSdr();
+void stopWifiSdr();
+void updateWifiSdr();
+volatile bool wifiSdrActive        = false;
+void startWifiCsi();
+void stopWifiCsi();
+void updateWifiCsi();
+void wifiCsiStartBaselineCalibration();
+void wifiCsiToggleMode();
+volatile bool wifiCsiActive        = false;
 
 // Structures and state variables for Alarm (2 alarms), Stopwatch, and Timer screens
 #define ALARM_COUNT                2
@@ -1197,28 +1291,69 @@ void stopMorsePlayback();
 void updateMorsePlayback();
 
 // State structures and variables for Settings screen (persisted to Flash via Preferences)
-#define DISPLAY_TIME_OPT_COUNT   9
+#define DISPLAY_TIME_OPT_COUNT   8
 #define CHARGE_CURRENT_OPT_COUNT 4
-#define SETTINGS_ITEM_COUNT      8
+#define LORA_FREQ_OPT_COUNT      4
+#define CPU_FREQ_OPT_COUNT       3
+#define LORA_FREQ_DEFAULT_MHZ    868
+#define CPU_FREQ_DEFAULT_MHZ     80
+#define SETTINGS_ITEM_COUNT      12
 #define SETTINGS_VISIBLE_ROWS    4
 #define TOUCH_SENS_MIN_VAL       30
 #define TOUCH_SENS_MAX_VAL       80
 #define TOUCH_SENS_DEFAULT_VAL   50
 #define TOUCH_SENS_MIN_PCT       TOUCH_SENS_MIN_VAL
 #define TOUCH_SENS_MAX_PCT       TOUCH_SENS_MAX_VAL
-const uint16_t DISPLAY_TIME_OPTIONS[DISPLAY_TIME_OPT_COUNT] = {0, 5, 10, 20, 30, 45, 60, 90, 180};
+const uint16_t DISPLAY_TIME_OPTIONS[DISPLAY_TIME_OPT_COUNT] = {0, 10, 20, 30, 45, 60, 90, 180};
 const uint16_t CHARGE_CURRENT_OPTIONS[CHARGE_CURRENT_OPT_COUNT] = {100, 200, 300, 400};
+const uint16_t LORA_FREQ_OPTIONS[LORA_FREQ_OPT_COUNT] = {433, 868, 915, 920};
+const uint16_t CPU_FREQ_OPTIONS[CPU_FREQ_OPT_COUNT] = {80, 160, 240};
+
+enum UiLanguage {
+  UI_LANG_EN = 0,
+  UI_LANG_RU = 1,
+  UI_LANG_ZH = 2,
+  UI_LANG_AR = 3,
+  UI_LANG_FA = 4,
+  UI_LANG_HE = 5,
+  UI_LANG_FR = 6,
+  UI_LANG_DE = 7,
+  UI_LANG_IT = 8,
+  UI_LANG_ES = 9,
+  UI_LANG_PL = 10
+};
+#define UI_LANG_COUNT        11
+#define UI_LANG_VISIBLE_ROWS 5
+
+enum UiStyle {
+  UI_STYLE_COLOR     = 0,
+  UI_STYLE_RED       = 1,
+  UI_STYLE_GREEN     = 2,
+  UI_STYLE_BLUE      = 3,
+  UI_STYLE_WHITE     = 4,
+  UI_STYLE_YELLOW    = 5,
+  UI_STYLE_PINK      = 6,
+  UI_STYLE_CYAN      = 7,
+  UI_STYLE_ORANGE    = 8,
+  UI_STYLE_WHITE_INV = 9
+};
+#define UI_STYLE_COUNT        10
+#define UI_STYLE_VISIBLE_ROWS 5
 
 enum SettingsView {
-  SETTINGS_VIEW_LIST       = 0,
-  SETTINGS_VIEW_WIFI_AUTO  = 1,
-  SETTINGS_VIEW_BRIGHTNESS = 2,
-  SETTINGS_VIEW_LIGHT_TIME = 3,
-  SETTINGS_VIEW_TOUCH_VIB  = 4,
-  SETTINGS_VIEW_TOUCH_SENS = 5,
-  SETTINGS_VIEW_CHARGE_CURR = 6,
-  SETTINGS_VIEW_POWER       = 7,
-  SETTINGS_VIEW_WAKE_CONDITION = 8
+  SETTINGS_VIEW_LIST           = 0,
+  SETTINGS_VIEW_WIFI_AUTO      = 1,
+  SETTINGS_VIEW_BRIGHTNESS     = 2,
+  SETTINGS_VIEW_LIGHT_TIME     = 3,
+  SETTINGS_VIEW_TOUCH_VIB      = 4,
+  SETTINGS_VIEW_TOUCH_SENS     = 5,
+  SETTINGS_VIEW_CHARGE_CURR    = 6,
+  SETTINGS_VIEW_POWER          = 7,
+  SETTINGS_VIEW_WAKE_CONDITION = 8,
+  SETTINGS_VIEW_LANGUAGE       = 9,
+  SETTINGS_VIEW_STYLE          = 10,
+  SETTINGS_VIEW_LORA_FREQ      = 11,
+  SETTINGS_VIEW_CPU_FREQ       = 12
 };
 
 Preferences settingsPrefs;
@@ -1227,7 +1362,7 @@ uint8_t settingsScrollOffset      = 0;                    // Vertical scroll off
 bool settingWifiEnabled           = true;                 // Global Wi-Fi radio power enable
 bool settingWifiAutoConnect       = true;                 // Allow automatic Wi-Fi reconnection
 uint8_t settingDisplayBrightness  = 94;                   // Backlight brightness (5..100%)
-uint16_t settingDisplayLightSec   = 30;                   // Backlight auto-off timeout (0 = never off)
+uint16_t settingDisplayLightSec   = 60;                   // Backlight auto-off timeout (0 = never off, default 60 s)
 bool settingTouchVibration        = true;                 // Enable haptic feedback on screen touch
 uint8_t settingTouchSensitivity   = TOUCH_SENS_DEFAULT_VAL; // FT6236/FT6336U reg 0x80 sensitivity (30..80, default 50)
 uint8_t settingWakeTapCount       = 2;                    // Screen wake gesture: 2 = double tap, 3 = triple tap
@@ -1237,10 +1372,14 @@ bool settingPowerLora             = true;                 // AXP2101 ALDO4 LoRa 
 bool settingWakeOnTouch           = true;                 // Light Sleep wake on screen touch (TOUCH_INT_PIN / IO16)
 bool settingWakeOnBma423          = true;                 // Light Sleep wake on BMA423 interrupt (IO14)
 bool settingWakeOnButton          = true;                 // Light Sleep wake on button press (IO0)
+uint8_t settingUiLang             = UI_LANG_EN;           // Interface language (0..10: EN,RU,ZH,AR,FA,HE,FR,DE,IT,ES,PL)
+uint8_t settingUiStyle            = UI_STYLE_COLOR;       // Interface color style (0..9)
+uint16_t settingLoraFreqMhz       = LORA_FREQ_DEFAULT_MHZ;// LoRa SX1262 band frequency (433/868/915/920 MHz, default 868)
+uint16_t settingCpuFreqMhz        = CPU_FREQ_DEFAULT_MHZ; // ESP32-S3 CPU clock frequency (80/160/240 MHz, default 80)
 bool editWifiEnabled              = true;                 // Temporary Wi-Fi power toggle before OK/Cancel
 bool editWifiAutoConnect          = true;                 // Temporary toggle state before OK/Cancel
 uint8_t editDisplayBrightness     = 94;                   // Temporary brightness before OK/Cancel (5..100%)
-uint8_t editDisplayTimeIdx        = 4;                    // Timeout index in DISPLAY_TIME_OPTIONS (4 -> 30 s)
+uint8_t editDisplayTimeIdx        = 5;                    // Timeout index in DISPLAY_TIME_OPTIONS (5 -> 60 s)
 bool editTouchVibration           = true;                 // Temporary haptic toggle before OK/Cancel
 uint8_t editTouchSensitivity      = TOUCH_SENS_DEFAULT_VAL; // Temporary reg 0x80 sensitivity before OK/Cancel
 uint8_t editWakeTapCount          = 2;                    // Temporary wake gesture (2 or 3 taps) before OK/Cancel
@@ -1250,6 +1389,14 @@ bool editPowerLora                = true;                 // Temporary LoRa ALDO
 bool editWakeOnTouch              = true;                 // Temporary wake-on-touch toggle before OK/Cancel
 bool editWakeOnBma423             = true;                 // Temporary wake-on-BMA423 toggle before OK/Cancel
 bool editWakeOnButton             = true;                 // Temporary wake-on-button toggle before OK/Cancel
+uint8_t editUiLang                = UI_LANG_EN;           // Temporary interface language before OK/Cancel
+uint8_t editUiLangScroll          = 0;                    // Scroll offset (0..6) for 11-item Interface language list
+uint8_t editUiStyle               = UI_STYLE_COLOR;       // Temporary interface style before OK/Cancel
+uint8_t editUiStyleScroll         = 0;                    // Scroll offset (0..5) for 10-item Interface style list
+uint16_t editLoraFreqMhz          = LORA_FREQ_DEFAULT_MHZ;// Temporary LoRa frequency before OK/Cancel
+uint16_t editCpuFreqMhz           = CPU_FREQ_DEFAULT_MHZ; // Temporary CPU frequency before OK/Cancel
+uint8_t uiStyleLutHi[256];                                // Precomputed big-endian RGB565 high byte LUT for monochrome styles
+uint8_t uiStyleLutLo[256];                                // Precomputed big-endian RGB565 low byte LUT for monochrome styles
 bool settingsSliderDragging       = false;                // Brightness slider drag flag
 bool touchSensSliderDragging      = false;                // Touch sensitivity slider drag flag
 bool touchVibActive               = false;                // Active haptic pulse flag
@@ -1261,6 +1408,12 @@ bool speakerAmpPowered            = false;                // True while AXP2101 
 #define TOUCH_VIB_DURATION_MS     35UL                    // Touch vibration pulse duration (ms)
 void initTouchScreen();
 void setTouchActiveMode();
+void drawCp1251Glyph5x7(uint8_t code, int16_t x, int16_t y, uint16_t color, uint8_t scale);
+const char* selectUiStr(const char* en, const char* ru, const char* zh, const char* ar);
+void drawUiText(const char* text, int16_t x, int16_t y, uint16_t fg, uint16_t bg,
+                uint8_t scale, uint8_t align, uint8_t valign);
+void buildUiStyleLut(uint8_t style);
+void applyUiStyleFilterToCanvas();
 void setTouchMonitorMode();
 void setTouchHibernateMode();
 void putDisplayToSleep();
@@ -1270,7 +1423,13 @@ void applyAxp2101PowerSettings();
 void applyAxp2101LightSleepRails();
 void setSpeakerAmpPower(bool enable);
 void updateSpeakerAmpPower();
+void resetGpsUbxState();
 void applyGpsUartState();
+void syncBma423HardwareSteps();
+void resetBma423HardwareSteps();
+void updateStepCounter();
+void initIrLedc(uint8_t freqKhz);
+void syncCalendarToRtcToday();
 void applyWifiPowerState();
 void reinitDRV2605LAfterSleep();
 void stopWifiJamDetect();
@@ -1939,12 +2098,635 @@ const char* MENU_LABELS_PAGE4[9] = {
   "Tetris", "Paint", "Accel. spectrometer"
 };
 
-// 9 item labels for main menu page 5 (Bluetooth HID & reference tables)
+// 9 item labels for main menu page 5 (Bluetooth HID, reference tables, calculators, Wi-Fi SDR)
 const char* MENU_LABELS_PAGE5[9] = {
   "Bluetooth keyboard", "Bluetooth mouse", "Bluetooth presenter",
   "Color table", "Resistor table", "Voltage divider",
+  "Note chart", "PCB trace width", "Wi-Fi SDR"
+};
+
+// 9 item labels for main menu page 6 (Wi-Fi CSI, Wi-Fi AP, NASA EPIC photo)
+const char* MENU_LABELS_PAGE6[9] = {
+  "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC photo",
+  "", "", "",
   "", "", ""
 };
+
+// Russian CP1251 main menu labels (pure-ASCII hex escapes rendered via CP1251_GLYPHS_5X7)
+const char* MENU_LABELS_RU[9] = {
+  "\xCA\xE0\xEB\xE5\xED\xE4\xE0\xF0\xFC", "\xCA\xE0\xEB\xFC\xEA.", "\xD7\xE0\xF1\xFB",
+  "GPS", "\xC8\xCA \xEF\xF3\xEB\xFC\xF2", "\xD8\xE0\xE3\xEE\xEC\xE5\xF0",
+  "\xD3\xEA\xEB\xEE\xED\xEE\xEC\xE5\xF0", "\xC7\xE5\xEC\xEB\xFF / \xD1\xEF\xF3\xF2\xED.", "\xCD\xE0\xF1\xF2\xF0\xEE\xE9\xEA\xE8"
+};
+const char* MENU_LABELS_PAGE2_RU[9] = {
+  "Wi-Fi \xEF\xEE\xE4\xEA\xEB.", "Wi-Fi \xF1\xEF\xE8\xF1\xEE\xEA", "Wi-Fi \xE0\xED\xE0\xEB\xE8\xE7",
+  "Wi-Fi \xE8\xED\xF4\xEE", "Wi-Fi \xEF\xEE\xEC\xE5\xF5\xE8", "\xD1\xEA\xE0\xED \xF5\xEE\xF1\xF2\xEE\xE2",
+  "BT \xF1\xEA\xE0\xED", "\xC7\xE2\xF3\xEA \xF1\xEF\xE5\xEA\xF2\xF0", "\xC7\xE2\xF3\xEA \xE3\xE5\xED\xE5\xF0."
+};
+const char* MENU_LABELS_PAGE3_RU[9] = {
+  "\xD2\xE0\xE1\xEB. ASCII", "\xCC\xE5\xED\xE4\xE5\xEB\xE5\xE5\xE2", "\xC5-\xE4\xEE\xE1\xE0\xE2\xEA\xE8",
+  "\xC4\xE0\xF2\xF7\xE8\xEA \xF2\xE5\xEC\xEF.", "\xC0\xEA\xF1\xE5\xEB\xE5\xF0\xEE\xEC.", "\xD1\xEE\xEB\xED\xF6\xE5 \xE0\xEA\xF2.",
+  "\xCF\xEE\xE3\xEE\xE4\xE0", "\xD1\xE8\xF1\xF2\xE5\xEC\xE0", "\xCE \xEF\xF0\xEE\xF8\xE8\xE2\xEA\xE5"
+};
+const char* MENU_LABELS_PAGE4_RU[9] = {
+  "\xC1\xF3\xE4\xE8\xEB\xFC\xED\xE8\xEA", "\xD1\xE5\xEA\xF3\xED\xE4\xEE\xEC\xE5\xF0", "\xD2\xE0\xE9\xEC\xE5\xF0",
+  "\xD4\xEE\xED\xE0\xF0\xE8\xEA", "\xD1\xE8\xE3\xED\xE0\xEB SOS", "\xC0\xE7\xE1\xF3\xEA\xE0 \xCC\xEE\xF0\xE7\xE5",
+  "\xD2\xE5\xF2\xF0\xE8\xF1", "\xD0\xE8\xF1\xEE\xE2\xE0\xED\xE8\xE5", "\xD1\xEF\xE5\xEA\xF2\xF0 \xE0\xEA\xF1."
+};
+const char* MENU_LABELS_PAGE5_RU[9] = {
+  "BT \xEA\xEB\xE0\xE2.", "BT \xEC\xFB\xF8\xFC", "BT \xEF\xF0\xE5\xE7\xE5\xED\xF2.",
+  "\xD2\xE0\xE1\xEB. \xF6\xE2\xE5\xF2\xEE\xE2", "\xD0\xE5\xE7\xE8\xF1\xF2\xEE\xF0\xFB", "\xC4\xE5\xEB\xE8\xF2\xE5\xEB\xFC U",
+  "\xD2\xE0\xE1\xEB. \xED\xEE\xF2", "\xD8\xE8\xF0\xE8\xED\xE0 \xE4\xEE\xF0.", "Wi-Fi SDR"
+};
+const char* MENU_LABELS_PAGE6_RU[9] = {
+  "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC \xF4\xEE\xF2\xEE",
+  "", "", "",
+  "", "", ""
+};
+
+// Pure-ASCII UTF-8 bitmap glyphs (16px Unifont subset for ZH, AR, FA, HE)
+struct UiUtf8Glyph16 {
+  uint16_t cp;
+  uint8_t width;
+  uint16_t rows[16];
+};
+const uint16_t UI_UTF8_GLYPH_COUNT = 320;
+const UiUtf8Glyph16 UI_UTF8_GLYPHS_16[UI_UTF8_GLYPH_COUNT] PROGMEM = {
+  {0x05D0, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x4200,0x4200,0x2200,0x1200,0x2C00,0x4800,0x4400,0x4200,0x4200,0x0000,0x0000}},
+  {0x05D1, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x7C00,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0x7F00,0x0000,0x0000}},
+  {0x05D2, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x3000,0x0800,0x0800,0x0800,0x0400,0x0C00,0x1400,0x2200,0x4200,0x0000,0x0000}},
+  {0x05D3, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0x0000,0x0000}},
+  {0x05D4, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x0200,0x0200,0x2200,0x2200,0x2200,0x2200,0x2200,0x2200,0x0000,0x0000}},
+  {0x05D5, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x3800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0000,0x0000}},
+  {0x05D6, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x3000,0x0C00,0x0A00,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0000,0x0000}},
+  {0x05D7, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x2200,0x2200,0x2200,0x2200,0x2200,0x2200,0x2200,0x2200,0x0000,0x0000}},
+  {0x05D8, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x4600,0x4A00,0x4200,0x4200,0x4200,0x4200,0x4200,0x4200,0x7E00,0x0000,0x0000}},
+  {0x05D9, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x3800,0x0800,0x0800,0x0800,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0x05DA, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200}},
+  {0x05DB, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x7C00,0x0000,0x0000}},
+  {0x05DC, 8, {0x0000,0x0000,0x0000,0x2000,0x2000,0x3E00,0x0200,0x0200,0x0200,0x0200,0x0400,0x0400,0x0800,0x3000,0x0000,0x0000}},
+  {0x05DD, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0xFE00,0x2200,0x2200,0x2200,0x2200,0x2200,0x2200,0x2200,0x3E00,0x0000,0x0000}},
+  {0x05DE, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x4E00,0x3100,0x2100,0x4100,0x4100,0x4100,0x4100,0x4100,0x4700,0x0000,0x0000}},
+  {0x05DF, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x3800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800}},
+  {0x05E0, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x1C00,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0x3C00,0x0000,0x0000}},
+  {0x05E1, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x4200,0x4200,0x4200,0x4200,0x4200,0x4200,0x4400,0x7800,0x0000,0x0000}},
+  {0x05E2, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x1200,0x1200,0x1200,0x1200,0x1200,0x1200,0x1200,0x1200,0xFE00,0x0000,0x0000}},
+  {0x05E4, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x4200,0x4200,0x4200,0x7200,0x0200,0x0200,0x0200,0x7E00,0x0000,0x0000}},
+  {0x05E6, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x4200,0x4200,0x2400,0x1800,0x0800,0x0400,0x0200,0x0200,0x7E00,0x0000,0x0000}},
+  {0x05E7, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x2200,0x2200,0x2400,0x2400,0x2800,0x2000,0x2000,0x2000,0x2000,0x2000}},
+  {0x05E8, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x0000,0x0000}},
+  {0x05E9, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x4900,0x4900,0x4900,0x4900,0x4900,0x4900,0x4900,0x4900,0x7F00,0x0000,0x0000}},
+  {0x05EA, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x3E00,0x2200,0x2200,0x2200,0x2200,0x2200,0x2200,0x2200,0x6200,0x0000,0x0000}},
+  {0x06F1, 8, {0x0000,0x0000,0x0000,0x2000,0x2000,0x1000,0x1000,0x0800,0x0800,0x0400,0x0400,0x0400,0x0000,0x0000,0x0000,0x0000}},
+  {0x06F2, 8, {0x0000,0x0000,0x0000,0x2200,0x2400,0x1800,0x1000,0x0800,0x0800,0x0400,0x0400,0x0400,0x0000,0x0000,0x0000,0x0000}},
+  {0x06F3, 8, {0x0000,0x0000,0x0000,0x4900,0x5200,0x3C00,0x2000,0x1000,0x1000,0x0800,0x0800,0x0800,0x0000,0x0000,0x0000,0x0000}},
+  {0x4E09, 15, {0x0000,0x0000,0x7FFC,0x0000,0x0000,0x0000,0x0000,0x3FF8,0x0000,0x0000,0x0000,0x0000,0x0000,0xFFFE,0x0000,0x0000}},
+  {0x4E2D, 15, {0x0100,0x0100,0x0100,0x0100,0x3FF8,0x2108,0x2108,0x2108,0x2108,0x2108,0x3FF8,0x2108,0x0100,0x0100,0x0100,0x0100}},
+  {0x4E3B, 15, {0x0200,0x0100,0x0000,0x7FFC,0x0100,0x0100,0x0100,0x0100,0x3FF8,0x0100,0x0100,0x0100,0x0100,0x0100,0xFFFE,0x0000}},
+  {0x4E8E, 15, {0x0000,0x3FF8,0x0100,0x0100,0x0100,0x0100,0xFFFE,0x0100,0x0100,0x0100,0x0100,0x0100,0x0100,0x0100,0x0500,0x0200}},
+  {0x4EAE, 15, {0x0200,0x0100,0x7FFC,0x0000,0x0FE0,0x0820,0x0FE0,0x0000,0x7FFE,0x4002,0x87C4,0x0440,0x0440,0x0842,0x3042,0xC03E}},
+  {0x4EEA, 15, {0x0880,0x0848,0x0A48,0x1208,0x1208,0x3110,0x3110,0x5110,0x90A0,0x10A0,0x1040,0x1040,0x10A0,0x1110,0x1208,0x1406}},
+  {0x4EF6, 15, {0x0820,0x0820,0x0920,0x1120,0x11FC,0x3220,0x3220,0x5420,0x9020,0x17FE,0x1020,0x1020,0x1020,0x1020,0x1020,0x1020}},
+  {0x4F20, 15, {0x0840,0x0840,0x0840,0x13F8,0x1040,0x3080,0x37FE,0x5080,0x9100,0x13F8,0x1008,0x1110,0x10A0,0x1040,0x1020,0x1020}},
+  {0x4F2F, 15, {0x0840,0x0840,0x0880,0x13FC,0x1204,0x3204,0x3204,0x5204,0x93FC,0x1204,0x1204,0x1204,0x1204,0x1204,0x13FC,0x1204}},
+  {0x4F53, 15, {0x0840,0x0840,0x0840,0x1040,0x17FC,0x3040,0x30E0,0x50E0,0x9150,0x1150,0x1248,0x15F4,0x1842,0x1040,0x1040,0x1040}},
+  {0x4F9B, 15, {0x0910,0x0910,0x0910,0x1110,0x13FC,0x3110,0x3110,0x5110,0x9110,0x17FE,0x1000,0x1110,0x1108,0x1208,0x1404,0x1804}},
+  {0x4FC4, 15, {0x1028,0x11A4,0x1724,0x2120,0x2120,0x6FFE,0x6120,0xA124,0x21A4,0x2328,0x2D28,0x2110,0x2112,0x212A,0x2546,0x2282}},
+  {0x4FE1, 15, {0x0840,0x0820,0x0BFE,0x1000,0x1000,0x31FC,0x3000,0x5000,0x91FC,0x1000,0x1000,0x11FC,0x1104,0x1104,0x11FC,0x1104}},
+  {0x5012, 15, {0x1004,0x1004,0x1FC4,0x2214,0x2214,0x6494,0x67D4,0xA114,0x2114,0x27D4,0x2114,0x2114,0x21C4,0x2E04,0x2414,0x2008}},
+  {0x503E, 15, {0x1000,0x10FE,0x1410,0x2420,0x247C,0x6444,0x6754,0xA454,0x2454,0x2454,0x2554,0x2654,0x2420,0x2028,0x2044,0x2082}},
+  {0x5143, 15, {0x0000,0x3FF8,0x0000,0x0000,0x0000,0xFFFE,0x0440,0x0440,0x0440,0x0440,0x0840,0x0842,0x1042,0x2042,0x403E,0x8000}},
+  {0x5145, 15, {0x0200,0x0100,0xFFFE,0x0400,0x0400,0x0820,0x1010,0x3FF8,0x0448,0x0440,0x0440,0x0440,0x0844,0x0844,0x1044,0x603C}},
+  {0x5149, 15, {0x0100,0x2108,0x1108,0x0910,0x0920,0x0100,0xFFFE,0x0440,0x0440,0x0440,0x0440,0x0842,0x0842,0x1042,0x203E,0xC000}},
+  {0x5170, 15, {0x1010,0x0810,0x0420,0x0440,0x0000,0x7FFC,0x0000,0x0000,0x0000,0x3FF8,0x0000,0x0000,0x0000,0x0000,0xFFFE,0x0000}},
+  {0x5173, 15, {0x1010,0x0810,0x0820,0x0000,0x3FF8,0x0100,0x0100,0x0100,0xFFFE,0x0100,0x0280,0x0280,0x0440,0x0820,0x3018,0xC006}},
+  {0x51C6, 15, {0x0140,0x4120,0x2120,0x23FE,0x0220,0x1620,0x1BFC,0x1220,0x2220,0x23FC,0xE220,0x2220,0x2220,0x23FE,0x2200,0x0200}},
+  {0x51FB, 15, {0x0100,0x0100,0x0100,0x3FF8,0x0100,0x0100,0x0100,0xFFFE,0x0100,0x0100,0x2108,0x2108,0x2108,0x2108,0x3FF8,0x0008}},
+  {0x5206, 15, {0x0040,0x0440,0x0420,0x0820,0x1010,0x2008,0x4004,0x9FE2,0x0420,0x0420,0x0420,0x0820,0x0820,0x1020,0x2140,0x4080}},
+  {0x5217, 15, {0x0004,0x7F84,0x0804,0x0824,0x1F24,0x1124,0x2124,0x2124,0x5224,0x8A24,0x0424,0x0424,0x0804,0x1004,0x2014,0x4008}},
+  {0x5229, 15, {0x0104,0x0784,0x7C04,0x0424,0x0424,0x0424,0xFFA4,0x0C24,0x1624,0x1524,0x24A4,0x2424,0x4404,0x8404,0x0414,0x0408}},
+  {0x52A0, 15, {0x1000,0x1000,0x1000,0x107C,0xFE44,0x1244,0x1244,0x1244,0x1244,0x1244,0x1244,0x1244,0x2244,0x227C,0x4A44,0x8400}},
+  {0x52A8, 15, {0x0040,0x0040,0x7C40,0x0040,0x01FC,0x0044,0xFE44,0x2044,0x2044,0x2084,0x4884,0x4484,0xFD04,0x4504,0x0228,0x0410}},
+  {0x52BF, 15, {0x0840,0x0840,0x7DF8,0x0848,0x0C48,0x19C8,0x684A,0x08AA,0x2886,0x1302,0x0200,0x7FF8,0x0408,0x0808,0x1050,0x6020}},
+  {0x536B, 15, {0x0000,0x7FF8,0x0208,0x0208,0x0208,0x0208,0x0208,0x0208,0x0228,0x0210,0x0200,0x0200,0x0200,0x0200,0xFFFE,0x0000}},
+  {0x5386, 15, {0x0000,0x3FFE,0x2000,0x2080,0x2080,0x2080,0x2FFC,0x2084,0x2084,0x2104,0x2104,0x2204,0x2204,0x4404,0x4828,0x9010}},
+  {0x538B, 15, {0x0000,0x3FFE,0x2000,0x2080,0x2080,0x2080,0x2080,0x2FFC,0x2080,0x2080,0x2090,0x2088,0x2088,0x4080,0x5FFE,0x8000}},
+  {0x53CC, 15, {0x0000,0x0000,0xFDFC,0x0484,0x4484,0x4484,0x2888,0x2888,0x1050,0x1050,0x2820,0x2820,0x4450,0x4488,0x8104,0x0202}},
+  {0x53CD, 15, {0x0010,0x00F8,0x3F00,0x2000,0x2000,0x3FF8,0x2408,0x2410,0x2210,0x2220,0x2140,0x2080,0x4140,0x4220,0x8C18,0x3006}},
+  {0x53D1, 15, {0x0100,0x1110,0x1108,0x2200,0x3FFC,0x0200,0x0400,0x07F8,0x0A08,0x0908,0x1110,0x10A0,0x2040,0x40A0,0x0318,0x1C06}},
+  {0x53D6, 15, {0x0000,0xFF80,0x22FC,0x2244,0x3E44,0x2244,0x2244,0x3E44,0x2228,0x2228,0x27A8,0xFA10,0x4210,0x0228,0x0244,0x0282}},
+  {0x53F7, 15, {0x0000,0x1FF0,0x1010,0x1010,0x1010,0x1FF0,0x0000,0xFFFE,0x0800,0x1000,0x1FF0,0x0010,0x0010,0x0010,0x00A0,0x0040}},
+  {0x542F, 15, {0x0100,0x0080,0x1FFC,0x1004,0x1004,0x1004,0x1FFC,0x1000,0x1000,0x1000,0x17FC,0x2404,0x2404,0x4404,0x87FC,0x0404}},
+  {0x5468, 15, {0x0000,0x3FF8,0x2108,0x2108,0x2FE8,0x2108,0x2108,0x3FF8,0x2008,0x27C8,0x2448,0x2448,0x27C8,0x4008,0x4028,0x8010}},
+  {0x54C1, 15, {0x0000,0x1FF0,0x1010,0x1010,0x1010,0x1010,0x1FF0,0x0000,0x0000,0x7C7C,0x4444,0x4444,0x4444,0x4444,0x7C7C,0x4444}},
+  {0x5524, 15, {0x0100,0x0100,0xF1F0,0x9210,0x9420,0x9BF8,0x9248,0x9248,0x9248,0x9248,0xF7FE,0x90A0,0x00A0,0x0110,0x0208,0x0C06}},
+  {0x5668, 15, {0x0000,0x3E7C,0x2244,0x2244,0x3E7C,0x0120,0x0110,0xFFFE,0x0280,0x0C60,0x3018,0xC006,0x3E7C,0x2244,0x2244,0x3E7C}},
+  {0x5728, 15, {0x0200,0x0200,0x0400,0xFFFE,0x0800,0x0840,0x1040,0x3040,0x57FC,0x9040,0x1040,0x1040,0x1040,0x1040,0x1FFE,0x1000}},
+  {0x5730, 15, {0x1020,0x1020,0x1020,0x1120,0x112C,0xFD34,0x1164,0x13A4,0x1124,0x1134,0x1128,0x1D22,0xE122,0x4102,0x00FE,0x0000}},
+  {0x5757, 15, {0x1040,0x1040,0x1040,0x13FC,0x1044,0xFC44,0x1044,0x1044,0x13FE,0x1040,0x10A0,0x1CA0,0xE110,0x4208,0x0404,0x0802}},
+  {0x57FA, 15, {0x0820,0x0820,0x7FFC,0x0820,0x0FE0,0x0820,0x0FE0,0x0820,0xFFFE,0x0820,0x1110,0x2108,0xCFE6,0x0100,0x0100,0x3FF8}},
+  {0x5916, 15, {0x1040,0x1040,0x1040,0x1040,0x3E40,0x2260,0x4250,0x4248,0xA444,0x1444,0x0840,0x0840,0x1040,0x2040,0x4040,0x8040}},
+  {0x5927, 15, {0x0100,0x0100,0x0100,0x0100,0x0100,0xFFFE,0x0100,0x0100,0x0280,0x0280,0x0440,0x0440,0x0820,0x1010,0x2008,0xC006}},
+  {0x5929, 15, {0x0000,0x3FF8,0x0100,0x0100,0x0100,0x0100,0xFFFE,0x0100,0x0280,0x0280,0x0440,0x0440,0x0820,0x1010,0x2008,0xC006}},
+  {0x592A, 15, {0x0100,0x0100,0x0100,0x0100,0x0100,0xFFFE,0x0100,0x0100,0x0280,0x0280,0x0440,0x0440,0x0A20,0x1110,0x2108,0xC006}},
+  {0x5B9A, 15, {0x0200,0x0100,0x7FFE,0x4002,0x8004,0x0000,0x3FF8,0x0100,0x0100,0x1100,0x11F8,0x1100,0x1100,0x2900,0x47FE,0x8000}},
+  {0x5BBD, 15, {0x0200,0x0100,0x7FFE,0x4002,0x8444,0x3FF8,0x0440,0x0000,0x1FF0,0x1010,0x1110,0x1110,0x1290,0x0482,0x1882,0xE07E}},
+  {0x5C11, 15, {0x0100,0x0100,0x0100,0x0920,0x0910,0x1108,0x1104,0x2114,0x4110,0x0120,0x0040,0x0080,0x0100,0x0200,0x0C00,0x7000}},
+  {0x5C4F, 15, {0x0000,0x3FF8,0x2008,0x2008,0x3FF8,0x2410,0x2220,0x2FF8,0x2220,0x2220,0x3FFC,0x2220,0x4220,0x4420,0x8420,0x0820}},
+  {0x5DF2, 15, {0x0000,0x3FF0,0x0010,0x0010,0x0010,0x2010,0x2010,0x3FF0,0x2000,0x2000,0x2000,0x2004,0x2004,0x2004,0x1FFC,0x0000}},
+  {0x5E0C, 15, {0x1818,0x0660,0x0180,0x0660,0x3A18,0x0200,0xFFFE,0x0480,0x0880,0x1FF8,0x2888,0x4888,0x88A8,0x0890,0x0080,0x0080}},
+  {0x5E38, 15, {0x0100,0x1110,0x0920,0x7FFE,0x4002,0x8FE4,0x0820,0x0820,0x0FE0,0x0100,0x1FF0,0x1110,0x1110,0x1150,0x1120,0x0100}},
+  {0x5E55, 15, {0x0440,0x7FFC,0x0440,0x1FF0,0x1010,0x1FF0,0x1010,0x1FF0,0x0400,0xFFFE,0x1110,0x3FF8,0xD116,0x1150,0x1120,0x0100}},
+  {0x5E72, 15, {0x0000,0x3FF8,0x0100,0x0100,0x0100,0x0100,0x0100,0xFFFE,0x0100,0x0100,0x0100,0x0100,0x0100,0x0100,0x0100,0x0100}},
+  {0x5EA6, 15, {0x0100,0x0080,0x3FFE,0x2220,0x2220,0x3FFC,0x2220,0x2220,0x23E0,0x2000,0x2FF0,0x2410,0x4220,0x41C0,0x8630,0x380E}},
+  {0x5F00, 15, {0x0000,0x7FFC,0x0820,0x0820,0x0820,0x0820,0x0820,0xFFFE,0x0820,0x0820,0x0820,0x0820,0x1020,0x1020,0x2020,0x4020}},
+  {0x5F69, 15, {0x0100,0x0784,0x7804,0x0888,0x4490,0x2522,0x2002,0x0404,0x7F88,0x0C10,0x1622,0x1502,0x2484,0x4408,0x8410,0x0460}},
+  {0x5FB7, 15, {0x1040,0x1040,0x2FFE,0x4040,0x97FC,0x14A4,0x24A4,0x67FC,0xA000,0x2FFE,0x2040,0x2024,0x2522,0x250A,0x2908,0x20F8}},
+  {0x606F, 15, {0x0100,0x0200,0x1FF0,0x1010,0x1FF0,0x1010,0x1FF0,0x1010,0x1FF0,0x1010,0x0100,0x0884,0x4892,0x4812,0x87F0,0x0000}},
+  {0x610F, 15, {0x0100,0x3FF8,0x0820,0x0440,0xFFFE,0x0000,0x1FF0,0x1010,0x1FF0,0x1010,0x1FF0,0x0200,0x5104,0x5112,0x9012,0x0FF0}},
+  {0x611F, 15, {0x0028,0x0024,0x3FFE,0x2020,0x2FA4,0x2024,0x2FA8,0x2898,0x2892,0x4FAA,0x4046,0x8082,0x0100,0x4884,0x4812,0x87F2}},
+  {0x624B, 15, {0x0010,0x00F8,0x3F00,0x0100,0x0100,0x3FF8,0x0100,0x0100,0x0100,0xFFFE,0x0100,0x0100,0x0100,0x0100,0x0500,0x0200}},
+  {0x626B, 15, {0x1000,0x1000,0x13FC,0x1004,0xFC04,0x1004,0x1004,0x15FC,0x1804,0x3004,0xD004,0x1004,0x1004,0x13FC,0x5004,0x2000}},
+  {0x6270, 15, {0x1040,0x1050,0x1048,0x1048,0xFC40,0x11FE,0x1050,0x1450,0x1850,0x3050,0xD090,0x1090,0x1092,0x1112,0x510E,0x2200}},
+  {0x62C9, 15, {0x1040,0x1020,0x1020,0x1000,0xFBFE,0x1000,0x1404,0x1904,0x3104,0xD088,0x1088,0x1088,0x1090,0x1010,0x57FE,0x2000}},
+  {0x62E9, 15, {0x2000,0x27F8,0x2208,0x2110,0xF0A0,0x2040,0x21B0,0x264E,0x3040,0xE3F8,0x2040,0x2040,0x27FC,0x2040,0xA040,0x4040}},
+  {0x6309, 15, {0x1040,0x1020,0x1020,0x13FE,0xFA02,0x1444,0x1040,0x1BFE,0x3088,0xD088,0x1108,0x10D0,0x1020,0x1050,0x5088,0x2304}},
+  {0x632F, 15, {0x1000,0x13FC,0x1200,0x1200,0xFEF8,0x1200,0x1200,0x17FC,0x1AA0,0x32A4,0xD2A8,0x1290,0x1290,0x1488,0x54A4,0x28C2}},
+  {0x63A5, 15, {0x1080,0x1040,0x13FC,0x1000,0xFD08,0x1090,0x17FE,0x1040,0x1840,0x37FE,0xD088,0x1108,0x1090,0x1060,0x5198,0x2604}},
+  {0x63A7, 15, {0x1040,0x1020,0x1020,0x13FE,0xFA02,0x1494,0x1108,0x1A04,0x3000,0xD1FC,0x1020,0x1020,0x1020,0x1020,0x57FE,0x2000}},
+  {0x63CF, 15, {0x1088,0x1088,0x13FE,0x1088,0xFC88,0x1000,0x11FC,0x1524,0x1924,0x3124,0xD1FC,0x1124,0x1124,0x1124,0x51FC,0x2104}},
+  {0x6469, 15, {0x0080,0x3FFE,0x2410,0x3F7C,0x2638,0x2D54,0x3412,0x2038,0x27C0,0x2040,0x27F8,0x2040,0x2FFE,0x4040,0x4140,0x8080}},
+  {0x654F, 15, {0x4020,0x4020,0x7F20,0x803E,0x7E44,0x4244,0x5244,0x4AA4,0xFFA8,0x4228,0x9210,0x8A10,0xFF28,0x0248,0x1484,0x0902}},
+  {0x6551, 15, {0x1040,0x1440,0x1240,0x1080,0xFEFE,0x1108,0x1088,0x9288,0x5488,0x1050,0x3850,0x5420,0x9250,0x1088,0x5104,0x2202}},
+  {0x6587, 15, {0x0200,0x0100,0x0100,0xFFFE,0x1010,0x1010,0x0820,0x0820,0x0440,0x0280,0x0100,0x0280,0x0440,0x0820,0x3018,0xC006}},
+  {0x65AF, 15, {0x2200,0x2204,0x7F78,0x2240,0x2240,0x3E40,0x227E,0x2248,0x3E48,0x2248,0x2248,0xFF48,0x0448,0x2288,0x4188,0x8108}},
+  {0x65B9, 15, {0x0200,0x0100,0x0100,0xFFFE,0x0400,0x0400,0x0400,0x07F0,0x0410,0x0410,0x0410,0x0810,0x0810,0x1010,0x20A0,0x4040}},
+  {0x65E0, 15, {0x0000,0x3FF0,0x0200,0x0200,0x0200,0x0200,0x7FFC,0x0480,0x0480,0x0480,0x0880,0x0880,0x1084,0x2084,0x407C,0x8000}},
+  {0x65E5, 15, {0x0000,0x1FF0,0x1010,0x1010,0x1010,0x1010,0x1010,0x1FF0,0x1010,0x1010,0x1010,0x1010,0x1010,0x1010,0x1FF0,0x1010}},
+  {0x65F6, 15, {0x0008,0x0008,0x7C08,0x4408,0x45FE,0x4408,0x4408,0x7C08,0x4488,0x4448,0x4448,0x4408,0x7C08,0x4408,0x0028,0x0010}},
+  {0x661F, 15, {0x0000,0x1FF0,0x1010,0x1FF0,0x1010,0x1FF0,0x0100,0x1100,0x1FF8,0x2100,0x4100,0x1FF0,0x0100,0x0100,0x7FFC,0x0000}},
+  {0x671F, 15, {0x2200,0x227C,0x7F44,0x2244,0x2244,0x3E7C,0x2244,0x2244,0x3E44,0x227C,0x2244,0xFF44,0x0484,0x2284,0x4114,0x8208}},
+  {0x673A, 15, {0x1000,0x11F0,0x1110,0x1110,0xFD10,0x1110,0x3110,0x3910,0x5510,0x5510,0x9110,0x1112,0x1112,0x1212,0x120E,0x1400}},
+  {0x6761, 15, {0x0400,0x0400,0x0FF0,0x1820,0x6440,0x0380,0x1D70,0xE10E,0x0100,0x7FFC,0x0100,0x0920,0x1110,0x2108,0x4504,0x0200}},
+  {0x6765, 15, {0x0100,0x0100,0x0100,0x7FFC,0x0100,0x1110,0x0910,0x0920,0xFFFE,0x0380,0x0540,0x0920,0x3118,0xC106,0x0100,0x0100}},
+  {0x677F, 15, {0x1008,0x101C,0x11E0,0x1100,0xFD00,0x11FC,0x3144,0x3944,0x5544,0x5528,0x9128,0x1110,0x1110,0x1228,0x1244,0x1482}},
+  {0x6790, 15, {0x1008,0x101C,0x11E0,0x1100,0xFD00,0x1100,0x31FE,0x3910,0x5510,0x5110,0x9110,0x1110,0x1110,0x1210,0x1210,0x1410}},
+  {0x6807, 15, {0x1000,0x11FC,0x1000,0x1000,0xFC00,0x13FE,0x3020,0x3820,0x5528,0x5524,0x9224,0x1222,0x1422,0x1020,0x10A0,0x1040}},
+  {0x6821, 15, {0x1040,0x1020,0x1020,0x11FE,0xFC00,0x1088,0x3104,0x3A02,0x5488,0x5088,0x9050,0x1050,0x1020,0x1050,0x1088,0x1306}},
+  {0x683C, 15, {0x1080,0x1080,0x10F8,0x1108,0xFB10,0x14A0,0x3040,0x38A0,0x5518,0x5206,0x95F8,0x1108,0x1108,0x1108,0x11F8,0x1108}},
+  {0x6A21, 15, {0x1110,0x1110,0x17FC,0x1110,0xFC00,0x13F8,0x3208,0x3BF8,0x5608,0x53F8,0x9040,0x17FC,0x10A0,0x1110,0x1208,0x1406}},
+  {0x6A59, 15, {0x1020,0x17A4,0x10A8,0x1292,0xF914,0x1208,0x35F4,0x3802,0x57F8,0x5208,0x9208,0x13F8,0x1208,0x1110,0x1FFE,0x1000}},
+  {0x6B62, 15, {0x0100,0x0100,0x0100,0x0100,0x1100,0x1100,0x11F8,0x1100,0x1100,0x1100,0x1100,0x1100,0x1100,0x1100,0xFFFE,0x0000}},
+  {0x6B65, 15, {0x0100,0x0100,0x11F8,0x1100,0x1100,0x1100,0xFFFE,0x0100,0x0100,0x1108,0x1110,0x2120,0x40C0,0x0300,0x1C00,0xE000}},
+  {0x6C14, 15, {0x1000,0x1000,0x3FFC,0x2000,0x4FF0,0x8000,0x3FF0,0x0010,0x0010,0x0010,0x0010,0x0010,0x000A,0x000A,0x0006,0x0002}},
+  {0x6C42, 15, {0x0120,0x0110,0x0100,0x7FFC,0x0100,0x2108,0x1110,0x09A0,0x0340,0x0520,0x0910,0x1108,0x6106,0x0100,0x0500,0x0200}},
+  {0x6CD5, 15, {0x0040,0x2040,0x1040,0x1040,0x87FC,0x4040,0x4040,0x1040,0x1FFE,0x2040,0xE080,0x2100,0x2210,0x2408,0x2FFC,0x0404}},
+  {0x6CE2, 15, {0x0020,0x2020,0x1020,0x13FE,0x8222,0x4224,0x4A20,0x0BFC,0x1284,0x1288,0xE248,0x2250,0x2220,0x2450,0x2488,0x0906}},
+  {0x6D3B, 15, {0x0010,0x2078,0x13C0,0x1040,0x8040,0x47FE,0x4040,0x1040,0x1040,0x23F8,0xE208,0x2208,0x2208,0x2208,0x23F8,0x0208}},
+  {0x6D41, 15, {0x0080,0x2040,0x17FE,0x1080,0x8110,0x4208,0x47FC,0x1004,0x1000,0x2248,0xE248,0x2248,0x2248,0x224A,0x244A,0x0846}},
+  {0x6D88, 15, {0x0040,0x2248,0x1148,0x1150,0x8040,0x43F8,0x4A08,0x0A08,0x13F8,0x1208,0xE208,0x23F8,0x2208,0x2208,0x2228,0x0210}},
+  {0x6DFB, 15, {0x0000,0x23FC,0x1040,0x1040,0x87FE,0x40A0,0x4110,0x1208,0x1446,0x2040,0xE048,0x2264,0x2252,0x2452,0x2140,0x0080}},
+  {0x6E29, 15, {0x0000,0x23F8,0x1208,0x1208,0x83F8,0x4208,0x4208,0x13F8,0x1000,0x27FC,0xE4A4,0x24A4,0x24A4,0x24A4,0x2FFE,0x0000}},
+  {0x6E90, 15, {0x0000,0x27FE,0x1420,0x1440,0x85FC,0x4504,0x45FC,0x1504,0x15FC,0x2524,0xE420,0x24A8,0x2924,0x2A22,0x30A0,0x0040}},
+  {0x6F14, 15, {0x0080,0x2040,0x17FC,0x1404,0x8000,0x43F8,0x4040,0x13F8,0x1248,0x23F8,0xE248,0x23F8,0x2000,0x2110,0x2208,0x0404}},
+  {0x7075, 15, {0x0000,0x3FF8,0x0008,0x0008,0x1FF8,0x0008,0x0008,0x3FF8,0x0100,0x1110,0x1110,0x22A0,0x0440,0x0820,0x3018,0xC006}},
+  {0x7259, 15, {0x0000,0x3FFC,0x0040,0x0040,0x1040,0x1040,0x2040,0x3FFE,0x0140,0x0240,0x0440,0x0840,0x1040,0x6040,0x0140,0x0080}},
+  {0x73AF, 15, {0x0000,0x0000,0xFDFE,0x1010,0x1010,0x1020,0x1020,0x7C68,0x10A4,0x1122,0x1222,0x1020,0x1C20,0xE020,0x4020,0x0020}},
+  {0x73ED, 15, {0x0080,0x0080,0xF8BE,0x2288,0x2288,0x2288,0x2288,0xFABE,0x2288,0x2488,0x2088,0x3908,0xE108,0x423E,0x0400,0x0800}},
+  {0x7403, 15, {0x0028,0x0024,0xFC24,0x1020,0x13FE,0x1020,0x1120,0x7CB2,0x10B4,0x1068,0x10A8,0x1124,0x1E22,0xE020,0x40A0,0x0040}},
+  {0x751F, 15, {0x0100,0x1100,0x1100,0x1100,0x3FFC,0x2100,0x4100,0x8100,0x0100,0x3FF8,0x0100,0x0100,0x0100,0x0100,0xFFFE,0x0000}},
+  {0x7535, 15, {0x0100,0x0100,0x0100,0x3FF8,0x2108,0x2108,0x2108,0x3FF8,0x2108,0x2108,0x2108,0x3FF8,0x210A,0x0102,0x0102,0x00FE}},
+  {0x753B, 15, {0x0000,0xFFFE,0x0000,0x0000,0x4FE4,0x4924,0x4924,0x4FE4,0x4924,0x4924,0x4924,0x4FE4,0x4004,0x4004,0x7FFC,0x0004}},
+  {0x754C, 15, {0x0000,0x1FF0,0x1110,0x1110,0x1FF0,0x1110,0x1110,0x1FF0,0x0280,0x0C60,0x3458,0xC446,0x0440,0x0840,0x0840,0x1040}},
+  {0x767D, 15, {0x0100,0x0200,0x0400,0x3FF8,0x2008,0x2008,0x2008,0x2008,0x3FF8,0x2008,0x2008,0x2008,0x2008,0x2008,0x3FF8,0x2008}},
+  {0x76D8, 15, {0x0200,0x0400,0x1FF0,0x1110,0x1090,0xFFFE,0x1010,0x1210,0x2150,0x4020,0x3FF8,0x2448,0x2448,0x2448,0xFFFE,0x0000}},
+  {0x7801, 15, {0x0000,0x01F8,0xFC08,0x1008,0x1088,0x2088,0x3C88,0x64FE,0x6402,0xA402,0x2402,0x25FA,0x3C02,0x2402,0x2014,0x0008}},
+  {0x786E, 15, {0x0040,0x0040,0xFC7C,0x1084,0x1108,0x22FE,0x3C92,0x6492,0x64FE,0xA492,0x2492,0x24FE,0x3C92,0x2512,0x210A,0x0204}},
+  {0x793A, 15, {0x0000,0x3FF8,0x0000,0x0000,0x0000,0x0000,0xFFFE,0x0100,0x0100,0x1110,0x1108,0x2104,0x4102,0x8102,0x0500,0x0200}},
+  {0x79D2, 15, {0x0820,0x1C20,0xF020,0x10A8,0x10A4,0xFCA2,0x1122,0x3120,0x3A24,0x5424,0x5428,0x9008,0x1010,0x1020,0x10C0,0x1300}},
+  {0x79FB, 15, {0x0820,0x1C20,0xF07C,0x1084,0x1148,0xFC30,0x1020,0x3048,0x3990,0x543E,0x5442,0x91A4,0x1018,0x1010,0x1060,0x1180}},
+  {0x7B26, 15, {0x1040,0x1040,0x3F7E,0x4890,0x8508,0x0810,0x0810,0x13FE,0x3010,0x5110,0x9090,0x1090,0x1010,0x1010,0x1050,0x1020}},
+  {0x7B52, 15, {0x1040,0x1040,0x3F7E,0x2890,0x4508,0xBFF8,0x2008,0x2FE8,0x2008,0x27C8,0x2448,0x2448,0x27C8,0x2008,0x2028,0x2010}},
+  {0x7B80, 15, {0x2040,0x3F7E,0x4890,0x8508,0x1000,0x0BF8,0x2008,0x27C8,0x2448,0x2448,0x27C8,0x2448,0x2448,0x27C8,0x2008,0x2018}},
+  {0x7B97, 15, {0x2040,0x3E7E,0x4890,0x8000,0x3FF8,0x2008,0x3FF8,0x2008,0x3FF8,0x2008,0x3FF8,0x0820,0xFFFE,0x0820,0x1020,0x2020}},
+  {0x7C89, 15, {0x1010,0x1050,0x9450,0x5450,0x5888,0x1088,0xFD04,0x32FA,0x3848,0x5448,0x5448,0x9048,0x1088,0x1088,0x1128,0x1210}},
+  {0x7CFB, 15, {0x00F8,0x3F00,0x0400,0x0820,0x1040,0x3F80,0x0100,0x0610,0x1808,0x7FFC,0x0104,0x0920,0x1110,0x2108,0x4504,0x0200}},
+  {0x7D20, 15, {0x0100,0x3FF8,0x0100,0x1FF0,0x0100,0xFFFE,0x0200,0x0420,0x1FC0,0x0180,0x0610,0x3FF8,0x0108,0x1120,0x2510,0x4208}},
+  {0x7EA2, 15, {0x1000,0x1000,0x21FC,0x2420,0x4420,0xF820,0x1020,0x2020,0x4020,0xFC20,0x4020,0x0020,0x1C20,0xE020,0x43FE,0x0000}},
+  {0x7EBF, 15, {0x1050,0x1048,0x2040,0x245C,0x45E0,0xF840,0x105E,0x23E0,0x4044,0xFC48,0x4030,0x0022,0x1C52,0xE08A,0x4306,0x0002}},
+  {0x7EDF, 15, {0x1040,0x1020,0x2020,0x23FE,0x4840,0xF888,0x1104,0x23FE,0x4092,0xF890,0x4090,0x0090,0x1912,0xE112,0x420E,0x0400}},
+  {0x7EFF, 15, {0x1000,0x11F8,0x2008,0x2008,0x49F8,0xF808,0x1008,0x23FE,0x4020,0xFA22,0x4174,0x00A8,0x1924,0xE222,0x40A0,0x0040}},
+  {0x7F57, 15, {0x0000,0x3FF8,0x2448,0x2448,0x2448,0x3FF8,0x0200,0x0400,0x0FF0,0x1010,0x6820,0x0440,0x0280,0x0300,0x1C00,0xE000}},
+  {0x7F6E, 15, {0x7FFC,0x4444,0x4444,0x7FFC,0x0100,0xFFFE,0x0200,0x1FF0,0x1010,0x1FF0,0x1010,0x1FF0,0x1010,0x1FF0,0x1010,0xFFFE}},
+  {0x80CC, 15, {0x0480,0x0498,0x7CE0,0x0484,0x1C84,0xE47C,0x4000,0x1FF0,0x1010,0x1FF0,0x1010,0x1FF0,0x1010,0x1010,0x1050,0x1020}},
+  {0x81EA, 15, {0x0100,0x0200,0x0400,0x1FF0,0x1010,0x1010,0x1010,0x1FF0,0x1010,0x1010,0x1FF0,0x1010,0x1010,0x1010,0x1FF0,0x1010}},
+  {0x81F3, 15, {0x0000,0x7FFC,0x0200,0x0400,0x0820,0x1010,0x3FF8,0x0008,0x0100,0x0100,0x3FF8,0x0100,0x0100,0x0100,0xFFFE,0x0000}},
+  {0x8272, 15, {0x0800,0x0800,0x1FE0,0x2020,0x4040,0xBFF8,0x2108,0x2108,0x2108,0x3FF8,0x2000,0x2002,0x2002,0x2002,0x1FFE,0x0000}},
+  {0x82F1, 15, {0x0820,0x0820,0xFFFE,0x0820,0x0100,0x0100,0x1FF0,0x1110,0x1110,0x1110,0xFFFE,0x0280,0x0440,0x0820,0x3018,0xC006}},
+  {0x84DD, 15, {0x0820,0x0820,0xFFFE,0x0820,0x0480,0x2480,0x24FC,0x24A0,0x2510,0x0000,0x3FF8,0x2448,0x2448,0x2448,0xFFFE,0x0000}},
+  {0x8868, 15, {0x0100,0x0100,0x7FFC,0x0100,0x0100,0x3FF8,0x0100,0x0100,0xFFFE,0x0500,0x0888,0x1850,0x2820,0xC918,0x0A06,0x0C00}},
+  {0x897F, 15, {0x0000,0xFFFE,0x0440,0x0440,0x0440,0x3FF8,0x2448,0x2448,0x2448,0x2448,0x2838,0x3008,0x2008,0x2008,0x3FF8,0x2008}},
+  {0x89D2, 15, {0x0800,0x0800,0x1FE0,0x2020,0x4040,0xBFF8,0x2108,0x2108,0x3FF8,0x2108,0x2108,0x3FF8,0x2108,0x4108,0x4128,0x8010}},
+  {0x89E6, 15, {0x2020,0x2020,0x7820,0x49FC,0x9124,0x7D24,0x5524,0x5524,0x7DFC,0x5524,0x5420,0x7C28,0x5424,0x57FE,0x4502,0x8C00}},
+  {0x8A00, 15, {0x0200,0x0100,0xFFFE,0x0000,0x0000,0x3FF8,0x0000,0x0000,0x3FF8,0x0000,0x0000,0x3FF8,0x2008,0x2008,0x3FF8,0x2008}},
+  {0x8BA1, 15, {0x0040,0x2040,0x1040,0x1040,0x0040,0x0040,0xF7FE,0x1040,0x1040,0x1040,0x1040,0x1040,0x1440,0x1840,0x1040,0x0040}},
+  {0x8BBE, 15, {0x0000,0x21F0,0x1110,0x1110,0x0110,0x020E,0xF400,0x13F8,0x1108,0x1110,0x1090,0x14A0,0x1840,0x10A0,0x0318,0x0C06}},
+  {0x8BED, 15, {0x0000,0x47FC,0x2040,0x2040,0x03F8,0x0088,0xE088,0x27FE,0x2000,0x2000,0x23F8,0x2208,0x2A08,0x3208,0x23F8,0x0208}},
+  {0x8BF7, 15, {0x0040,0x4040,0x27FC,0x2040,0x03F8,0x0040,0xE7FE,0x2000,0x23F8,0x2208,0x23F8,0x2208,0x2BF8,0x3208,0x2228,0x0210}},
+  {0x8C31, 15, {0x0208,0x4110,0x27FC,0x20A0,0x04A4,0x02A8,0xEFFE,0x2000,0x23F8,0x2208,0x2208,0x23F8,0x2A08,0x3208,0x23F8,0x0208}},
+  {0x8D70, 15, {0x0100,0x0100,0x0100,0x3FF8,0x0100,0x0100,0xFFFE,0x0100,0x0100,0x1100,0x11F8,0x1100,0x1100,0x2900,0x47FE,0x8000}},
+  {0x8FDE, 15, {0x0040,0x2040,0x17FE,0x1080,0x00A0,0x0120,0xF3FC,0x1020,0x1020,0x1020,0x17FE,0x1020,0x1020,0x2820,0x47FE,0x0000}},
+  {0x9009, 15, {0x0040,0x2240,0x1240,0x13F8,0x0440,0x0040,0xF7FC,0x1120,0x1120,0x1120,0x1224,0x1224,0x141C,0x2800,0x47FE,0x0000}},
+  {0x901F, 15, {0x0040,0x2040,0x17FC,0x1040,0x03F8,0x0248,0xF248,0x13F8,0x10E0,0x1150,0x1248,0x1444,0x1040,0x2800,0x47FE,0x0000}},
+  {0x9065, 15, {0x003C,0x23C0,0x1004,0x1244,0x0128,0x01FC,0xF220,0x1020,0x13FE,0x1020,0x1124,0x1124,0x1124,0x11FC,0x2800,0x47FE}},
+  {0x9192, 15, {0x0000,0xFE7C,0x2844,0x287C,0xFE44,0xAA7C,0xAA10,0xAA50,0xAE7C,0xC290,0x8210,0xFE7C,0x8210,0x8210,0xFEFE,0x8200}},
+  {0x949F, 15, {0x1020,0x1020,0x3C20,0x2020,0x41FC,0xBD24,0x1124,0x1124,0xFD24,0x11FC,0x1124,0x1020,0x1420,0x1820,0x1020,0x0020}},
+  {0x952E, 15, {0x2010,0x2010,0x3B7C,0x2114,0x41FE,0x7A14,0xA27C,0x2710,0xF97C,0x2510,0x25FE,0x2210,0x2A10,0x3500,0x28FE,0x0000}},
+  {0x95ED, 15, {0x2000,0x17FC,0x0004,0x4084,0x4084,0x5FF4,0x4084,0x4184,0x4284,0x4484,0x4884,0x5084,0x4284,0x4104,0x4014,0x4008}},
+  {0x95F4, 15, {0x2000,0x13FC,0x1004,0x4004,0x47C4,0x4444,0x4444,0x4444,0x47C4,0x4444,0x4444,0x4444,0x47C4,0x4004,0x4014,0x4008}},
+  {0x95F9, 15, {0x2000,0x17FC,0x0004,0x4204,0x4104,0x5FF4,0x4104,0x4104,0x4FE4,0x4924,0x4924,0x49A4,0x4944,0x4104,0x4114,0x4008}},
+  {0x9633, 15, {0x0000,0x7C00,0x45FC,0x4904,0x4904,0x5104,0x4904,0x4904,0x45FC,0x4504,0x4504,0x6904,0x5104,0x4104,0x41FC,0x4104}},
+  {0x963B, 15, {0x0000,0x7DF8,0x4508,0x4908,0x4908,0x51F8,0x4908,0x4908,0x4508,0x45F8,0x4508,0x6908,0x5108,0x4108,0x47FE,0x4000}},
+  {0x963F, 15, {0x0000,0x7DFE,0x4408,0x4808,0x49E8,0x5128,0x4928,0x4928,0x4528,0x4528,0x45E8,0x6928,0x5008,0x4008,0x4028,0x4010}},
+  {0x9650, 15, {0x0000,0x7BF8,0x4A08,0x5208,0x53F8,0x6208,0x5208,0x4BF8,0x4A44,0x4A48,0x6A30,0x5220,0x4210,0x4288,0x4306,0x4200}},
+  {0x9752, 15, {0x0100,0x0100,0x7FFC,0x0100,0x3FF8,0x0100,0xFFFE,0x0000,0x1FF0,0x1010,0x1FF0,0x1010,0x1FF0,0x1010,0x1050,0x1020}},
+  {0x9759, 15, {0x1040,0x1040,0xFE78,0x1088,0x7C10,0x11FC,0xFE24,0x0024,0x7DFE,0x4424,0x7C24,0x45FC,0x7C24,0x4420,0x54A0,0x4840}},
+  {0x9762, 15, {0x0000,0xFFFE,0x0200,0x0200,0x0400,0x3FF8,0x2448,0x2448,0x27C8,0x2448,0x2448,0x27C8,0x2448,0x2448,0x3FF8,0x2008}},
+  {0x97F3, 15, {0x0200,0x0100,0x3FF8,0x0000,0x0820,0x0440,0xFFFE,0x0000,0x1FF0,0x1010,0x1010,0x1FF0,0x1010,0x1010,0x1FF0,0x1010}},
+  {0x9879, 15, {0x0000,0x01FE,0x0020,0xFC40,0x11FC,0x1104,0x1124,0x1124,0x1124,0x1124,0x1124,0x1D44,0xE050,0x4088,0x0104,0x0202}},
+  {0x9891, 15, {0x1000,0x11FE,0x5020,0x5C40,0x51FC,0x5104,0xFF24,0x0124,0x1124,0x5524,0x5524,0x5544,0x8450,0x0888,0x3104,0xC202}},
+  {0x989C, 15, {0x1000,0x08FE,0x7F10,0x2220,0x147C,0x7F44,0x4454,0x4854,0x5254,0x4454,0x4854,0x5154,0x4228,0x4424,0x8842,0x3082}},
+  {0x98CE, 15, {0x0000,0x3FF0,0x2010,0x2010,0x2850,0x2450,0x2290,0x2290,0x2110,0x2110,0x2290,0x2292,0x244A,0x484A,0x4006,0x8002}},
+  {0x98DF, 15, {0x0100,0x0280,0x0440,0x0A20,0x3118,0xDFF6,0x1010,0x1FF0,0x1010,0x1FF0,0x1008,0x1190,0x1060,0x1210,0x1408,0x1804}},
+  {0x9EC4, 15, {0x0440,0x0440,0x3FF8,0x0440,0x0440,0xFFFE,0x0100,0x1FF0,0x1110,0x1FF0,0x1110,0x1FF0,0x0000,0x0820,0x1010,0x600C}},
+  {0x9F20, 15, {0x0600,0x38F8,0x2008,0x3EF8,0x2008,0x2008,0x3FF8,0x0000,0x2948,0x2528,0x2108,0x2948,0x252A,0x210A,0x2D66,0x3182}},
+  {0xFB58, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0400,0x0400,0xF800,0x0000,0x1400,0x0000,0x0800,0x0000}},
+  {0xFB59, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0400,0x0400,0xFF00,0x0000,0x1400,0x0000,0x0800,0x0000}},
+  {0xFB7C, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x7000,0x0C00,0xFC00,0x0000,0x2800,0x0000,0x1000,0x0000}},
+  {0xFB8A, 15, {0x0000,0x0000,0x0000,0x0800,0x0000,0x1400,0x0000,0x0000,0x0400,0x0200,0x0200,0x0200,0x0400,0x4800,0x3000,0x0000}},
+  {0xFB8F, 15, {0x0000,0x0000,0x0000,0x0400,0x0800,0x1000,0x2000,0x4000,0x3C00,0x8200,0x7F00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFB90, 15, {0x0000,0x0000,0x0000,0x0400,0x0800,0x1000,0x2000,0x4000,0x3C00,0x0200,0xFE00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFB91, 15, {0x0000,0x0000,0x0000,0x0400,0x0800,0x1000,0x2000,0x4000,0x3C00,0x0200,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFB93, 15, {0x0000,0x0800,0x1000,0x2400,0x4800,0x1000,0x2000,0x4000,0x3C00,0x8200,0x7F00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFB95, 15, {0x0000,0x0800,0x1000,0x2400,0x4800,0x1000,0x2000,0x4000,0x3C00,0x0200,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFBFC, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0400,0x4A00,0x4800,0x4400,0x4200,0x4200,0x3C00,0x0000}},
+  {0xFBFD, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x4300,0x4400,0x4200,0x4200,0x3C00,0x0000}},
+  {0xFBFE, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0800,0x0400,0xF800,0x0000,0x2800,0x0000,0x0000,0x0000}},
+  {0xFBFF, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0800,0x0400,0xFB00,0x0000,0x2800,0x0000,0x0000,0x0000}},
+  {0xFE80, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x1C00,0x2000,0x3C00,0x1000,0x2000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE81, 15, {0x0000,0x0100,0x3E00,0x4000,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE83, 8, {0x1800,0x2000,0x1800,0x2000,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE84, 8, {0x3000,0x4000,0x3000,0x4000,0x2000,0x2000,0x2000,0x2000,0x2000,0x2000,0x1F00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE86, 8, {0x0000,0x0000,0x0C00,0x1000,0x0C00,0x1000,0x0000,0x0C00,0x1200,0x1200,0x1F00,0x0200,0x0400,0x4800,0x3000,0x0000}},
+  {0xFE87, 8, {0x0000,0x0000,0x0000,0x0000,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0000,0x0C00,0x1000,0x0C00,0x1000}},
+  {0xFE8B, 8, {0x0000,0x0000,0x0000,0x0C00,0x1000,0x0C00,0x1000,0x0000,0x0400,0x0400,0xF800,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE8D, 8, {0x0000,0x0000,0x0000,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0800,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE8E, 8, {0x0000,0x0000,0x0000,0x2000,0x2000,0x2000,0x2000,0x2000,0x2000,0x2000,0x1F00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE8F, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0400,0x2200,0x4200,0x3C00,0x0000,0x0000,0x0800,0x0000,0x0000}},
+  {0xFE90, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0400,0x2200,0x4200,0x3F00,0x0000,0x0000,0x0800,0x0000,0x0000}},
+  {0xFE91, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0400,0x0400,0xFC00,0x0000,0x0000,0x1000,0x0000,0x0000}},
+  {0xFE92, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0400,0x0400,0xFF00,0x0000,0x0000,0x1000,0x0000,0x0000}},
+  {0xFE93, 8, {0x0000,0x0000,0x0000,0x0000,0x2400,0x0000,0x1000,0x1800,0x2400,0x2400,0x3C00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE94, 8, {0x0000,0x0000,0x0000,0x1200,0x0000,0x0400,0x0C00,0x1400,0x2400,0x3C00,0x0700,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE95, 8, {0x0000,0x0000,0x0000,0x0000,0x1400,0x0000,0x0000,0x0400,0x2200,0x4200,0x3C00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE96, 8, {0x0000,0x0000,0x0000,0x0000,0x1400,0x0000,0x0000,0x0400,0x2200,0x4200,0x3F00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE97, 8, {0x0000,0x0000,0x0000,0x0000,0x2800,0x0000,0x0000,0x0800,0x0400,0x0400,0xF800,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE98, 8, {0x0000,0x0000,0x0000,0x0000,0x2800,0x0000,0x0000,0x0800,0x0400,0x0400,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE99, 8, {0x0000,0x0000,0x1000,0x0000,0x2400,0x0000,0x0000,0x0400,0x2200,0x4200,0x3C00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE9B, 15, {0x0000,0x0000,0x2000,0x0000,0x4800,0x0000,0x0000,0x0800,0x0400,0x0400,0xF800,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFE9E, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x1400,0x2300,0x4000,0x4800,0x4000,0x2100,0x1E00}},
+  {0xFE9F, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x3800,0x0600,0xFE00,0x0000,0x1000,0x0000,0x0000,0x0000}},
+  {0xFEA0, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x3800,0x0600,0xFF00,0x0000,0x1000,0x0000,0x0000,0x0000}},
+  {0xFEA1, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x7E00,0x1000,0x2000,0x4000,0x4000,0x4000,0x2200,0x1C00}},
+  {0xFEA3, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x7000,0x0C00,0xFC00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEA4, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x7000,0x0C00,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEA7, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x2000,0x0000,0x0000,0x7000,0x0C00,0xFC00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEA8, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x2000,0x0000,0x0000,0x7000,0x0C00,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEA9, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0400,0x0200,0x4200,0x7C00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEAA, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0400,0x0200,0x4200,0x7F00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEAD, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0400,0x0200,0x0200,0x0200,0x0400,0x4800,0x3000,0x0000}},
+  {0xFEAE, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0400,0x0200,0x0300,0x0200,0x0400,0x4800,0x3000,0x0000}},
+  {0xFEAF, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x1000,0x0000,0x0000,0x0400,0x0200,0x0200,0x0200,0x0400,0x4800,0x3000,0x0000}},
+  {0xFEB0, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x1000,0x0000,0x0000,0x0400,0x0200,0x0300,0x0200,0x0400,0x4800,0x3000,0x0000}},
+  {0xFEB1, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0100,0x1500,0x1500,0x5E00,0x4800,0x4800,0x3000,0x0000,0x0000}},
+  {0xFEB2, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0100,0x1500,0x1500,0x5F00,0x4800,0x4800,0x3000,0x0000,0x0000}},
+  {0xFEB3, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0200,0x2A00,0x2A00,0xFC00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEB4, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0200,0x2A00,0x2A00,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEB5, 15, {0x0000,0x0000,0x0000,0x0800,0x0000,0x1200,0x0000,0x0000,0x0100,0x1500,0x1500,0x5E00,0x4800,0x4800,0x3000,0x0000}},
+  {0xFEB6, 8, {0x0000,0x0000,0x0000,0x0800,0x0000,0x1200,0x0000,0x0100,0x1500,0x1500,0x5F00,0x4800,0x4800,0x3000,0x0000,0x0000}},
+  {0xFEB7, 8, {0x0000,0x0000,0x0000,0x1000,0x0000,0x2400,0x0000,0x0200,0x2A00,0x2A00,0xFC00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEB8, 8, {0x0000,0x0000,0x0000,0x1000,0x0000,0x2400,0x0000,0x0200,0x2A00,0x2A00,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEBA, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0600,0x1900,0x4F00,0x4800,0x4800,0x3000,0x0000,0x0000}},
+  {0xFEBB, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0C00,0x5200,0xFC00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEBC, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0C00,0x5200,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEBD, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0400,0x0000,0x0000,0x0600,0x1900,0x4E00,0x4800,0x4800,0x3000,0x0000,0x0000}},
+  {0xFEBE, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0400,0x0000,0x0000,0x0600,0x1900,0x4F00,0x4800,0x4800,0x3000,0x0000,0x0000}},
+  {0xFEBF, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0000,0x0000,0x0C00,0x5200,0xFC00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEC0, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0000,0x0000,0x0C00,0x5200,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEC1, 8, {0x0000,0x0000,0x0000,0x2000,0x2000,0x2000,0x2000,0x2C00,0x3200,0x2200,0x7C00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEC2, 8, {0x0000,0x0000,0x0000,0x2000,0x2000,0x2000,0x2000,0x2C00,0x3200,0x2200,0x7F00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEC3, 8, {0x0000,0x0000,0x0000,0x2000,0x2000,0x2000,0x2000,0x2C00,0x3200,0x2200,0xFC00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEC4, 8, {0x0000,0x0000,0x0000,0x2000,0x2000,0x2000,0x2000,0x2C00,0x3200,0x2200,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEC5, 8, {0x0000,0x0000,0x0000,0x2000,0x2400,0x2000,0x2000,0x2C00,0x3200,0x2200,0x7C00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEC8, 8, {0x0000,0x0000,0x0000,0x2000,0x2400,0x2000,0x2000,0x2C00,0x3200,0x2200,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEC9, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x1800,0x2400,0x2000,0x1C00,0x2000,0x4000,0x4000,0x4200,0x3C00}},
+  {0xFECA, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x3000,0x3000,0x1F00,0x2000,0x4000,0x4000,0x4200,0x3C00}},
+  {0xFECB, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x1800,0x2400,0x2000,0xFE00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFECC, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x1800,0x1800,0x0800,0xF700,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFECD, 15, {0x0000,0x0000,0x0000,0x0000,0x0800,0x0000,0x0000,0x1800,0x2400,0x2000,0x1C00,0x2000,0x4000,0x4000,0x4200,0x3C00}},
+  {0xFECF, 15, {0x0000,0x0000,0x0000,0x0000,0x0800,0x0000,0x0000,0x1800,0x2400,0x2000,0xFE00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFED0, 8, {0x0000,0x0000,0x0000,0x0000,0x0800,0x0000,0x0000,0x1800,0x1800,0x0800,0xF700,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFED1, 8, {0x0000,0x0000,0x0000,0x0800,0x0000,0x0600,0x0A00,0x0600,0x4200,0x4200,0x3C00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFED2, 8, {0x0000,0x0000,0x0000,0x0800,0x0000,0x0600,0x0A00,0x0600,0x4200,0x4200,0x3F00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFED3, 8, {0x0000,0x0000,0x0000,0x1000,0x0000,0x0000,0x3800,0x2400,0x1400,0x0C00,0xF800,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFED4, 8, {0x0000,0x0000,0x0000,0x1000,0x0000,0x0000,0x3800,0x2400,0x1400,0x0C00,0xFB00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFED5, 8, {0x0000,0x0000,0x0000,0x0000,0x2400,0x0000,0x0000,0x1C00,0x1200,0x0A00,0x2600,0x4200,0x4400,0x3800,0x0000,0x0000}},
+  {0xFED6, 8, {0x0000,0x0000,0x0000,0x0000,0x2400,0x0000,0x0000,0x1C00,0x1200,0x0A00,0x2700,0x4200,0x4400,0x3800,0x0000,0x0000}},
+  {0xFED7, 8, {0x0000,0x0000,0x0000,0x4800,0x0000,0x0000,0x3800,0x2400,0x1400,0x0C00,0xF800,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFED8, 8, {0x0000,0x0000,0x0000,0x4800,0x0000,0x0000,0x3800,0x2400,0x1400,0x0C00,0xFB00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEDB, 8, {0x0000,0x0000,0x0000,0x0400,0x0800,0x1000,0x2000,0x4000,0x3C00,0x0200,0xFE00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEDC, 8, {0x0000,0x0000,0x0000,0x0400,0x0800,0x1000,0x2000,0x4000,0x3C00,0x0200,0xFF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEDD, 8, {0x0000,0x0000,0x0000,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x2200,0x4200,0x4200,0x4400,0x3C00,0x0000,0x0000}},
+  {0xFEDE, 8, {0x0000,0x0000,0x0000,0x0200,0x0200,0x0200,0x0200,0x0200,0x0200,0x2300,0x4200,0x4200,0x4400,0x3C00,0x0000,0x0000}},
+  {0xFEDF, 8, {0x0000,0x0000,0x0000,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0xF800,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEE0, 8, {0x0000,0x0000,0x0000,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0x0400,0xFB00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEE1, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x1C00,0x0600,0x1E00,0x2000,0x2000,0x2000,0x2000,0x2000}},
+  {0xFEE2, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x1C00,0x0600,0x1F00,0x2000,0x2000,0x2000,0x2000,0x2000}},
+  {0xFEE3, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x1400,0x3200,0xEE00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEE4, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x1400,0x3200,0xEF00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEE5, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x1000,0x0000,0x0000,0x0400,0x2200,0x4200,0x4200,0x4400,0x3800,0x0000,0x0000}},
+  {0xFEE6, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x1000,0x0000,0x0000,0x0400,0x2200,0x4300,0x4200,0x4400,0x3800,0x0000,0x0000}},
+  {0xFEE7, 8, {0x0000,0x0000,0x0000,0x0000,0x1000,0x0000,0x0000,0x0800,0x0400,0x0400,0xF800,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEE8, 8, {0x0000,0x0000,0x0000,0x0000,0x1000,0x0000,0x0000,0x0800,0x0400,0x0400,0xFB00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEE9, 15, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x1000,0x1800,0x2400,0x2400,0x3C00,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEEA, 8, {0x0000,0x0000,0x0000,0x0000,0x0400,0x0400,0x0C00,0x1400,0x2400,0x3C00,0x0700,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEEB, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x1000,0x0800,0x3C00,0x2A00,0x3A00,0xF600,0x0000,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEEC, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0C00,0x1400,0x1400,0xFF00,0x1400,0x0C00,0x0000,0x0000,0x0000}},
+  {0xFEED, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0C00,0x1200,0x1200,0x1E00,0x0200,0x0400,0x4800,0x3000,0x0000}},
+  {0xFEEE, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0C00,0x1200,0x1200,0x1F00,0x0200,0x0400,0x4800,0x3000,0x0000}},
+  {0xFEF1, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0400,0x4A00,0x4800,0x4400,0x4200,0x3C00,0x0000,0x2800}},
+  {0xFEF2, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x4300,0x4400,0x4200,0x3C00,0x0000,0x2800}},
+  {0xFEF3, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0800,0x0400,0xF800,0x0000,0x2800,0x0000,0x0000,0x0000}},
+  {0xFEF4, 8, {0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0800,0x0800,0x0400,0xFB00,0x0000,0x2800,0x0000,0x0000,0x0000}},
+  {0xFEF7, 8, {0x0000,0x0000,0x3000,0x4200,0x3200,0x4200,0x1200,0x0A00,0x0400,0x0C00,0x1400,0x1C00,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEF9, 8, {0x0000,0x0000,0x0200,0x0200,0x2200,0x1200,0x0A00,0x0400,0x0C00,0x1400,0x1C00,0x0000,0x0C00,0x1000,0x0C00,0x1000}},
+  {0xFEFB, 8, {0x0000,0x0000,0x0000,0x0200,0x0200,0x2200,0x1200,0x0A00,0x0400,0x0C00,0x1400,0x1C00,0x0000,0x0000,0x0000,0x0000}},
+  {0xFEFC, 8, {0x0000,0x0000,0x0000,0x0200,0x0200,0x2200,0x1200,0x0A00,0x0E00,0x0A00,0x1300,0x6000,0x0000,0x0000,0x0000,0x0000}},
+};
+
+// Compact 5x8 Latin-Extended diacritic glyphs (FR, DE, IT, ES, PL)
+struct UiLatinExtGlyph5x8 {
+  uint16_t cp;
+  uint8_t cols[5];
+};
+const uint8_t UI_LATIN_EXT_COUNT = 31;
+const UiLatinExtGlyph5x8 UI_LATIN_EXT_5X8[UI_LATIN_EXT_COUNT] PROGMEM = {
+  {0x00A1, {0x00,0x00,0xFA,0x00,0x00}},
+  {0x00C0, {0xF8,0x25,0x26,0x24,0xF8}},
+  {0x00C1, {0xF8,0x24,0x26,0x25,0xF8}},
+  {0x00C9, {0xFC,0x94,0x96,0x95,0x84}},
+  {0x00D3, {0x78,0x84,0x86,0x85,0x78}},
+  {0x00DC, {0x7C,0x81,0x80,0x81,0x7C}},
+  {0x00DF, {0xFC,0x02,0x22,0x52,0x8C}},
+  {0x00E0, {0x40,0xA9,0xAA,0xA8,0xF0}},
+  {0x00E1, {0x40,0xA8,0xAA,0xA9,0xF0}},
+  {0x00E4, {0x40,0xAA,0xA8,0xAA,0xF0}},
+  {0x00E7, {0x38,0x44,0xC4,0xC4,0x28}},
+  {0x00E8, {0x70,0xA9,0xAA,0xA8,0x30}},
+  {0x00E9, {0x70,0xA8,0xAA,0xA9,0x30}},
+  {0x00ED, {0x00,0x88,0xFA,0x81,0x00}},
+  {0x00F1, {0xF8,0x12,0x09,0x0A,0xF1}},
+  {0x00F3, {0x70,0x88,0x8A,0x89,0x70}},
+  {0x00F4, {0x70,0x8A,0x89,0x8A,0x70}},
+  {0x00F6, {0x70,0x8A,0x88,0x8A,0x70}},
+  {0x00FC, {0x78,0x82,0x80,0x42,0xF8}},
+  {0x0104, {0x7C,0x12,0x11,0x12,0xFC}},
+  {0x0105, {0x20,0x54,0x54,0x54,0xF8}},
+  {0x0107, {0x70,0x88,0x8A,0x89,0x50}},
+  {0x0119, {0x38,0x54,0x54,0xD4,0x98}},
+  {0x0141, {0x20,0xFC,0x88,0x84,0x80}},
+  {0x0142, {0x20,0xFE,0x88,0x84,0x00}},
+  {0x0144, {0xF8,0x10,0x0A,0x09,0xF0}},
+  {0x015A, {0x48,0x94,0x96,0x95,0x64}},
+  {0x015B, {0x90,0xA8,0xAA,0xA9,0x48}},
+  {0x017A, {0x88,0xC8,0xAA,0x99,0x88}},
+  {0x017B, {0x84,0xC4,0xA5,0x94,0x84}},
+  {0x017C, {0x88,0xC8,0xAA,0x98,0x88}},
+};
+
+const char* MENU_LABELS_ZH[9] = { "\xE6\x97\xA5\xE5\x8E\x86", "\xE8\xAE\xA1\xE7\xAE\x97\xE5\x99\xA8", "\xE6\x97\xB6\xE9\x92\x9F", "GPS", "\xE7\xBA\xA2\xE5\xA4\x96\xE9\x81\xA5\xE6\x8E\xA7", "\xE8\xAE\xA1\xE6\xAD\xA5\xE5\x99\xA8", "\xE5\x80\xBE\xE8\xA7\x92\xE4\xBB\xAA", "\xE5\x9C\xB0\xE7\x90\x83/\xE5\x8D\xAB\xE6\x98\x9F", "\xE8\xAE\xBE\xE7\xBD\xAE" };
+const char* MENU_LABELS_PAGE2_ZH[9] = { "Wi-Fi\xE8\xBF\x9E\xE6\x8E\xA5", "Wi-Fi\xE5\x88\x97\xE8\xA1\xA8", "Wi-Fi\xE5\x88\x86\xE6\x9E\x90", "Wi-Fi\xE4\xBF\xA1\xE6\x81\xAF", "Wi-Fi\xE5\xB9\xB2\xE6\x89\xB0", "\xE4\xB8\xBB\xE6\x9C\xBA\xE6\x89\xAB\xE6\x8F\x8F", "\xE8\x93\x9D\xE7\x89\x99\xE6\x89\xAB\xE6\x8F\x8F", "\xE9\x9F\xB3\xE9\xA2\x91\xE9\xA2\x91\xE8\xB0\xB1", "\xE4\xBF\xA1\xE5\x8F\xB7\xE5\x8F\x91\xE7\x94\x9F" };
+const char* MENU_LABELS_PAGE3_ZH[9] = { "ASCII\xE8\xA1\xA8", "\xE5\x85\x83\xE7\xB4\xA0\xE5\x91\xA8\xE6\x9C\x9F", "\xE9\xA3\x9F\xE5\x93\x81\xE6\xB7\xBB\xE5\x8A\xA0", "\xE6\xB8\xA9\xE5\xBA\xA6\xE4\xBC\xA0\xE6\x84\x9F", "\xE5\x8A\xA0\xE9\x80\x9F\xE5\xBA\xA6\xE8\xAE\xA1", "\xE5\xA4\xAA\xE9\x98\xB3\xE6\xB4\xBB\xE5\x8A\xA8", "\xE5\xA4\xA9\xE6\xB0\x94", "\xE7\xB3\xBB\xE7\xBB\x9F\xE4\xBF\xA1\xE6\x81\xAF", "\xE5\x85\xB3\xE4\xBA\x8E" };
+const char* MENU_LABELS_PAGE4_ZH[9] = { "\xE9\x97\xB9\xE9\x92\x9F", "\xE7\xA7\x92\xE8\xA1\xA8", "\xE5\x80\x92\xE8\xAE\xA1\xE6\x97\xB6", "\xE6\x89\x8B\xE7\x94\xB5\xE7\xAD\x92", "SOS\xE6\xB1\x82\xE6\x95\x91", "\xE6\x91\xA9\xE6\x96\xAF\xE7\x94\xB5\xE7\xA0\x81", "\xE4\xBF\x84\xE7\xBD\x97\xE6\x96\xAF\xE6\x96\xB9\xE5\x9D\x97", "\xE7\x94\xBB\xE6\x9D\xBF", "\xE6\x8C\xAF\xE5\x8A\xA8\xE9\xA2\x91\xE8\xB0\xB1" };
+const char* MENU_LABELS_PAGE5_ZH[9] = { "\xE8\x93\x9D\xE7\x89\x99\xE9\x94\xAE\xE7\x9B\x98", "\xE8\x93\x9D\xE7\x89\x99\xE9\xBC\xA0\xE6\xA0\x87", "\xE6\xBC\x94\xE7\xA4\xBA\xE9\x81\xA5\xE6\x8E\xA7", "\xE9\xA2\x9C\xE8\x89\xB2\xE8\xA1\xA8", "\xE7\x94\xB5\xE9\x98\xBB\xE8\x89\xB2\xE7\x8E\xAF", "\xE5\x88\x86\xE5\x8E\x8B\xE8\xAE\xA1\xE7\xAE\x97", "\xE9\x9F\xB3\xE7\xAC\xA6\xE8\xA1\xA8", "\xE8\xB5\xB0\xE7\xBA\xBF\xE5\xAE\xBD\xE5\xBA\xA6", "Wi-Fi SDR" };
+const char* MENU_LABELS_PAGE6_ZH[9] = { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" };
+const char* MENU_LABELS_AR[9] = { "\xEF\xBB\xA2\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBB\x98\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBA\x92\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xA3", "\xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\x9F\xEF\xBA\x8D", "GPS", "IR \xEF\xBA\x95\xEF\xBB\xAE\xEF\xBB\xA4\xEF\xBB\xB3\xEF\xBA\xAD", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBB\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBB\xB9\xEF\xBA\x8D" };
+const char* MENU_LABELS_PAGE2_AR[9] = { "Wi-Fi \xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBA\xBC\xEF\xBA\x97\xEF\xBA\x8D", "Wi-Fi \xEF\xBA\x94\xEF\xBB\xA4\xEF\xBA\x8B\xEF\xBA\x8E\xEF\xBB\x97", "Wi-Fi \xEF\xBB\x9E\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\xA4\xEF\xBA\x97", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAE\xEF\xBB\xA0\xEF\xBB\x8C\xEF\xBB\xA3", "\xEF\xBA\xB6\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBA\xB8\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x9C\xEF\xBA\x92\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBA\xEF\xBA\xA4\xEF\xBB\x93", "BT \xEF\xBA\xBA\xEF\xBA\xA4\xEF\xBB\x93", "\xEF\xBA\x95\xEF\xBB\xAE\xEF\xBA\xBC\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83", "\xEF\xBA\x95\xEF\xBB\xAE\xEF\xBA\xBB \xEF\xBA\xAA\xEF\xBB\x9F\xEF\xBB\xAE\xEF\xBB\xA3" };
+const char* MENU_LABELS_PAGE3_AR[9] = { "ASCII \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\xAE\xEF\xBA\xBB\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\x8C\xEF\xBB\x9F\xEF\xBA\x8D", "E \xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\x93\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBA\x87", "\xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAE\xEF\xBA\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x89\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\x98\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA1\xEF\xBA\x8E\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x9D\xEF\xBB\xAE\xEF\xBA\xA3" };
+const char* MENU_LABELS_PAGE4_AR[9] = { "\xEF\xBB\xAA\xEF\xBA\x92\xEF\xBB\xA8\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x91\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBA\x87 \xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB3", "\xEF\xBA\x96\xEF\xBB\x97\xEF\xBA\x86\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xA1\xEF\xBA\x8E\xEF\xBA\x92\xEF\xBA\xBC\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "SOS \xEF\xBA\x80\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\xA7", "\xEF\xBA\xB1\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA3", "\xEF\xBA\xB2\xEF\xBB\xB3\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "\xEF\xBB\xA2\xEF\xBA\xB3\xEF\xBA\xAE\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBB\xBB\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83" };
+const char* MENU_LABELS_PAGE5_AR[9] = { "BT \xEF\xBA\x94\xEF\xBA\xA3\xEF\xBB\xAE\xEF\xBB\x9F", "BT \xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x84\xEF\xBB\x93", "BT \xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\x8B", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAA\xEF\xBB\xAC\xEF\xBA\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\xA2\xEF\xBA\xB4\xEF\xBB\x98\xEF\xBB\xA3", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBA\x97\xEF\xBB\xAE\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBD\xEF\xBA\xAE\xEF\xBB\x8B", "Wi-Fi SDR" };
+const char* MENU_LABELS_PAGE6_AR[9] = { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" };
+const char* SETTINGS_TITLES_ZH[10] = { "Wi-Fi \xE7\x94\xB5\xE6\xBA\x90", "\xE5\xB1\x8F\xE5\xB9\x95\xE4\xBA\xAE\xE5\xBA\xA6", "\xE8\x83\x8C\xE5\x85\x89\xE6\x97\xB6\xE9\x97\xB4", "\xE8\xA7\xA6\xE6\x8E\xA7\xE6\x8C\xAF\xE5\x8A\xA8", "\xE8\xA7\xA6\xE6\x8E\xA7\xE7\x81\xB5\xE6\x95\x8F\xE5\xBA\xA6", "\xE5\x85\x85\xE7\x94\xB5\xE7\x94\xB5\xE6\xB5\x81", "\xE6\xA8\xA1\xE5\x9D\x97\xE7\x94\xB5\xE6\xBA\x90", "\xE5\x94\xA4\xE9\x86\x92\xE6\x9D\xA1\xE4\xBB\xB6", "\xE7\x95\x8C\xE9\x9D\xA2\xE8\xAF\xAD\xE8\xA8\x80", "\xE7\x95\x8C\xE9\x9D\xA2\xE9\xA3\x8E\xE6\xA0\xBC" };
+const char* SETTINGS_TITLES_AR[10] = { "Wi-Fi \xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x83", "\xEF\xBA\x94\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x89\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xB3", "\xEF\xBA\x93\xEF\xBA\x80\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBA\x93\xEF\xBA\xAA\xEF\xBB\xA3", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3", "\xEF\xBB\xA6\xEF\xBA\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xB4\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBA\x87", "\xEF\xBB\x85\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBB\x81\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xBA\xB7", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\x90\xEF\xBB\x9F", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x82\xEF\xBB\xA4\xEF\xBB\xA7" };
+const char* LANG_NAMES_EN[UI_LANG_COUNT] = { "English", "Russian", "Chinese (Simp.)", "Arabic", "Persian", "Hebrew", "French", "German", "Italian", "Spanish", "Polish" };
+const char* LANG_NAMES_ZH[UI_LANG_COUNT] = { "\xE8\x8B\xB1\xE8\xAF\xAD", "\xE4\xBF\x84\xE8\xAF\xAD", "\xE7\xAE\x80\xE4\xBD\x93\xE4\xB8\xAD\xE6\x96\x87", "\xE9\x98\xBF\xE6\x8B\x89\xE4\xBC\xAF\xE8\xAF\xAD", "\xE6\xB3\xA2\xE6\x96\xAF\xE8\xAF\xAD", "\xE5\xB8\x8C\xE4\xBC\xAF\xE6\x9D\xA5\xE8\xAF\xAD", "\xE6\xB3\x95\xE8\xAF\xAD", "\xE5\xBE\xB7\xE8\xAF\xAD", "\xE6\x84\x8F\xE5\xA4\xA7\xE5\x88\xA9\xE8\xAF\xAD", "\xE8\xA5\xBF\xE7\x8F\xAD\xE7\x89\x99\xE8\xAF\xAD", "\xE6\xB3\xA2\xE5\x85\xB0\xE8\xAF\xAD" };
+const char* LANG_NAMES_AR[UI_LANG_COUNT] = { "\xEF\xBA\x94\xEF\xBB\xB3\xEF\xBA\xB0\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\xA0\xEF\xBB\xA7\xEF\xBB\xB9\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB3\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\x84\xEF\xBA\xB4\xEF\xBA\x92\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\xB4\xEF\xBB\xA8\xEF\xBB\xB4\xEF\xBA\xBC\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\x91\xEF\xBA\xAE\xEF\xBB\x8C\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB3\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\x94\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB3\xEF\xBA\xAE\xEF\xBA\x92\xEF\xBB\x8C\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB4\xEF\xBB\xA7\xEF\xBA\xAE\xEF\xBB\x94\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBB\x9F\xEF\xBA\x8E\xEF\xBB\x84\xEF\xBB\xB3\xEF\xBB\xB9\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xBA\x92\xEF\xBA\xB3\xEF\xBB\xB9\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB3\xEF\xBA\xAA\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBB\xAE\xEF\xBA\x92\xEF\xBB\x9F\xEF\xBA\x8D" };
+const char* STYLE_NAMES_ZH[10] = { "\xE5\xBD\xA9\xE8\x89\xB2", "\xE7\xBA\xA2\xE8\x89\xB2", "\xE7\xBB\xBF\xE8\x89\xB2", "\xE8\x93\x9D\xE8\x89\xB2", "\xE7\x99\xBD\xE8\x89\xB2", "\xE9\xBB\x84\xE8\x89\xB2", "\xE7\xB2\x89\xE8\x89\xB2", "\xE9\x9D\x92\xE8\x93\x9D\xE8\x89\xB2", "\xE6\xA9\x99\xE8\x89\xB2", "\xE5\x8F\x8D\xE8\x89\xB2\xE7\x99\xBD" };
+const char* STYLE_NAMES_AR[10] = { "\xEF\xBB\xA5\xEF\xBB\xAE\xEF\xBB\xA0\xEF\xBB\xA3", "\xEF\xBA\xAE\xEF\xBB\xA4\xEF\xBA\xA3\xEF\xBA\x83", "\xEF\xBA\xAE\xEF\xBB\x80\xEF\xBA\xA7\xEF\xBA\x83", "\xEF\xBB\x95\xEF\xBA\xAD\xEF\xBA\xAF\xEF\xBA\x83", "\xEF\xBA\xBE\xEF\xBB\xB4\xEF\xBA\x91\xEF\xBA\x83", "\xEF\xBA\xAE\xEF\xBB\x94\xEF\xBA\xBB\xEF\xBA\x83", "\xEF\xBB\xB1\xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBB\xAD", "\xEF\xBB\xB1\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBA\xB3", "\xEF\xBB\xB2\xEF\xBB\x9F\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBA\x97\xEF\xBA\xAE\xEF\xBA\x91", "\xEF\xBA\xB1\xEF\xBB\xAE\xEF\xBB\x9C\xEF\xBB\x8C\xEF\xBB\xA3 \xEF\xBA\xBE\xEF\xBB\xB4\xEF\xBA\x91\xEF\xBA\x83" };
+
+const char* UI_LANG_CODES[UI_LANG_COUNT] = {"EN", "RU", "ZH", "AR", "FA", "HE", "FR", "DE", "IT", "ES", "PL"};
+
+const char* UI_MENU_LABELS[UI_LANG_COUNT][6][9] = {
+  { // EN
+    { "Calendar", "Calc", "Clock", "GPS", "IR remote", "Step counter", "Inclinometer", "Earth/Sat", "Settings" },
+    { "Wi-Fi conn", "Wi-Fi list", "Wi-Fi anal", "Wi-Fi info", "Wi-Fi jam", "Hosts scan", "BT scan", "Audio spec", "Audio gen" },
+    { "ASCII tab", "Elements", "E-additives", "Temp sens", "Accel", "Sun act", "Weather", "System info", "About" },
+    { "Alarm", "Stopwatch", "Timer", "Flashlight", "SOS signal", "Morse code", "Tetris", "Paint", "Acc spec" },
+    { "BT keyb", "BT mouse", "BT pres", "Color tab", "Resistors", "Volt div", "Note chart", "PCB trace", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC photo", "", "", "", "", "", "" },
+  },
+  { // RU
+    { "\xCA\xE0\xEB\xE5\xED\xE4\xE0\xF0\xFC", "\xCA\xE0\xEB\xFC\xEA.", "\xD7\xE0\xF1\xFB", "GPS", "\xC8\xCA \xEF\xF3\xEB\xFC\xF2", "\xD8\xE0\xE3\xEE\xEC\xE5\xF0", "\xD3\xEA\xEB\xEE\xED\xEE\xEC\xE5\xF0", "\xC7\xE5\xEC\xEB\xFF / \xD1\xEF\xF3\xF2\xED.", "\xCD\xE0\xF1\xF2\xF0\xEE\xE9\xEA\xE8" },
+    { "Wi-Fi \xEF\xEE\xE4\xEA\xEB.", "Wi-Fi \xF1\xEF\xE8\xF1\xEE\xEA", "Wi-Fi \xE0\xED\xE0\xEB\xE8\xE7", "Wi-Fi \xE8\xED\xF4\xEE", "Wi-Fi \xEF\xEE\xEC\xE5\xF5\xE8", "\xD1\xEA\xE0\xED \xF5\xEE\xF1\xF2\xEE\xE2", "BT \xF1\xEA\xE0\xED", "\xC7\xE2\xF3\xEA \xF1\xEF\xE5\xEA\xF2\xF0", "\xC7\xE2\xF3\xEA \xE3\xE5\xED\xE5\xF0." },
+    { "\xD2\xE0\xE1\xEB. ASCII", "\xCC\xE5\xED\xE4\xE5\xEB\xE5\xE5\xE2", "\xC5-\xE4\xEE\xE1\xE0\xE2\xEA\xE8", "\xC4\xE0\xF2\xF7\xE8\xEA \xF2\xE5\xEC\xEF.", "\xC0\xEA\xF1\xE5\xEB\xE5\xF0\xEE\xEC.", "\xD1\xEE\xEB\xED\xF6\xE5 \xE0\xEA\xF2.", "\xCF\xEE\xE3\xEE\xE4\xE0", "\xD1\xE8\xF1\xF2\xE5\xEC\xE0", "\xCE \xEF\xF0\xEE\xF8\xE8\xE2\xEA\xE5" },
+    { "\xC1\xF3\xE4\xE8\xEB\xFC\xED\xE8\xEA", "\xD1\xE5\xEA\xF3\xED\xE4\xEE\xEC\xE5\xF0", "\xD2\xE0\xE9\xEC\xE5\xF0", "\xD4\xEE\xED\xE0\xF0\xE8\xEA", "\xD1\xE8\xE3\xED\xE0\xEB SOS", "\xC0\xE7\xE1\xF3\xEA\xE0 \xCC\xEE\xF0\xE7\xE5", "\xD2\xE5\xF2\xF0\xE8\xF1", "\xD0\xE8\xF1\xEE\xE2\xE0\xED\xE8\xE5", "\xD1\xEF\xE5\xEA\xF2\xF0 \xE0\xEA\xF1." },
+    { "BT \xEA\xEB\xE0\xE2.", "BT \xEC\xFB\xF8\xFC", "BT \xEF\xF0\xE5\xE7\xE5\xED\xF2.", "\xD2\xE0\xE1\xEB. \xF6\xE2\xE5\xF2\xEE\xE2", "\xD0\xE5\xE7\xE8\xF1\xF2\xEE\xF0\xFB", "\xC4\xE5\xEB\xE8\xF2\xE5\xEB\xFC U", "\xD2\xE0\xE1\xEB. \xED\xEE\xF2", "\xD8\xE8\xF0\xE8\xED\xE0 \xE4\xEE\xF0.", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC \xF4\xEE\xF2\xEE", "", "", "", "", "", "" },
+  },
+  { // ZH
+    { "\xE6\x97\xA5\xE5\x8E\x86", "\xE8\xAE\xA1\xE7\xAE\x97\xE5\x99\xA8", "\xE6\x97\xB6\xE9\x92\x9F", "GPS", "\xE7\xBA\xA2\xE5\xA4\x96\xE9\x81\xA5\xE6\x8E\xA7", "\xE8\xAE\xA1\xE6\xAD\xA5\xE5\x99\xA8", "\xE5\x80\xBE\xE8\xA7\x92\xE4\xBB\xAA", "\xE5\x9C\xB0\xE7\x90\x83/\xE5\x8D\xAB\xE6\x98\x9F", "\xE8\xAE\xBE\xE7\xBD\xAE" },
+    { "Wi-Fi\xE8\xBF\x9E\xE6\x8E\xA5", "Wi-Fi\xE5\x88\x97\xE8\xA1\xA8", "Wi-Fi\xE5\x88\x86\xE6\x9E\x90", "Wi-Fi\xE4\xBF\xA1\xE6\x81\xAF", "Wi-Fi\xE5\xB9\xB2\xE6\x89\xB0", "\xE4\xB8\xBB\xE6\x9C\xBA\xE6\x89\xAB\xE6\x8F\x8F", "\xE8\x93\x9D\xE7\x89\x99\xE6\x89\xAB\xE6\x8F\x8F", "\xE9\x9F\xB3\xE9\xA2\x91\xE9\xA2\x91\xE8\xB0\xB1", "\xE4\xBF\xA1\xE5\x8F\xB7\xE5\x8F\x91\xE7\x94\x9F" },
+    { "ASCII\xE8\xA1\xA8", "\xE5\x85\x83\xE7\xB4\xA0\xE5\x91\xA8\xE6\x9C\x9F", "\xE9\xA3\x9F\xE5\x93\x81\xE6\xB7\xBB\xE5\x8A\xA0", "\xE6\xB8\xA9\xE5\xBA\xA6\xE4\xBC\xA0\xE6\x84\x9F", "\xE5\x8A\xA0\xE9\x80\x9F\xE5\xBA\xA6\xE8\xAE\xA1", "\xE5\xA4\xAA\xE9\x98\xB3\xE6\xB4\xBB\xE5\x8A\xA8", "\xE5\xA4\xA9\xE6\xB0\x94", "\xE7\xB3\xBB\xE7\xBB\x9F\xE4\xBF\xA1\xE6\x81\xAF", "\xE5\x85\xB3\xE4\xBA\x8E" },
+    { "\xE9\x97\xB9\xE9\x92\x9F", "\xE7\xA7\x92\xE8\xA1\xA8", "\xE5\x80\x92\xE8\xAE\xA1\xE6\x97\xB6", "\xE6\x89\x8B\xE7\x94\xB5\xE7\xAD\x92", "SOS\xE6\xB1\x82\xE6\x95\x91", "\xE6\x91\xA9\xE6\x96\xAF\xE7\x94\xB5\xE7\xA0\x81", "\xE4\xBF\x84\xE7\xBD\x97\xE6\x96\xAF\xE6\x96\xB9\xE5\x9D\x97", "\xE7\x94\xBB\xE6\x9D\xBF", "\xE6\x8C\xAF\xE5\x8A\xA8\xE9\xA2\x91\xE8\xB0\xB1" },
+    { "\xE8\x93\x9D\xE7\x89\x99\xE9\x94\xAE\xE7\x9B\x98", "\xE8\x93\x9D\xE7\x89\x99\xE9\xBC\xA0\xE6\xA0\x87", "\xE6\xBC\x94\xE7\xA4\xBA\xE9\x81\xA5\xE6\x8E\xA7", "\xE9\xA2\x9C\xE8\x89\xB2\xE8\xA1\xA8", "\xE7\x94\xB5\xE9\x98\xBB\xE8\x89\xB2\xE7\x8E\xAF", "\xE5\x88\x86\xE5\x8E\x8B\xE8\xAE\xA1\xE7\xAE\x97", "\xE9\x9F\xB3\xE7\xAC\xA6\xE8\xA1\xA8", "\xE8\xB5\xB0\xE7\xBA\xBF\xE5\xAE\xBD\xE5\xBA\xA6", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" },
+  },
+  { // AR
+    { "\xEF\xBB\xA2\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBB\x98\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBA\x92\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xA3", "\xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\x9F\xEF\xBA\x8D", "GPS", "IR \xEF\xBA\x95\xEF\xBB\xAE\xEF\xBB\xA4\xEF\xBB\xB3\xEF\xBA\xAD", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBB\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBB\xB9\xEF\xBA\x8D" },
+    { "Wi-Fi \xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBA\xBC\xEF\xBA\x97\xEF\xBA\x8D", "Wi-Fi \xEF\xBA\x94\xEF\xBB\xA4\xEF\xBA\x8B\xEF\xBA\x8E\xEF\xBB\x97", "Wi-Fi \xEF\xBB\x9E\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\xA4\xEF\xBA\x97", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAE\xEF\xBB\xA0\xEF\xBB\x8C\xEF\xBB\xA3", "\xEF\xBA\xB6\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBA\xB8\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x9C\xEF\xBA\x92\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBA\xEF\xBA\xA4\xEF\xBB\x93", "BT \xEF\xBA\xBA\xEF\xBA\xA4\xEF\xBB\x93", "\xEF\xBA\x95\xEF\xBB\xAE\xEF\xBA\xBC\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83", "\xEF\xBA\x95\xEF\xBB\xAE\xEF\xBA\xBB \xEF\xBA\xAA\xEF\xBB\x9F\xEF\xBB\xAE\xEF\xBB\xA3" },
+    { "ASCII \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\xAE\xEF\xBA\xBB\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\x8C\xEF\xBB\x9F\xEF\xBA\x8D", "E \xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\x93\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBA\x87", "\xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAE\xEF\xBA\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x89\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\x98\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA1\xEF\xBA\x8E\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x9D\xEF\xBB\xAE\xEF\xBA\xA3" },
+    { "\xEF\xBB\xAA\xEF\xBA\x92\xEF\xBB\xA8\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x91\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBA\x87 \xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB3", "\xEF\xBA\x96\xEF\xBB\x97\xEF\xBA\x86\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xA1\xEF\xBA\x8E\xEF\xBA\x92\xEF\xBA\xBC\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "SOS \xEF\xBA\x80\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\xA7", "\xEF\xBA\xB1\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA3", "\xEF\xBA\xB2\xEF\xBB\xB3\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "\xEF\xBB\xA2\xEF\xBA\xB3\xEF\xBA\xAE\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBB\xBB\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83" },
+    { "BT \xEF\xBA\x94\xEF\xBA\xA3\xEF\xBB\xAE\xEF\xBB\x9F", "BT \xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x84\xEF\xBB\x93", "BT \xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\x8B", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAA\xEF\xBB\xAC\xEF\xBA\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\xA2\xEF\xBA\xB4\xEF\xBB\x98\xEF\xBB\xA3", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBA\x97\xEF\xBB\xAE\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBD\xEF\xBA\xAE\xEF\xBB\x8B", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" },
+  },
+  { // FA
+    { "\xEF\xBB\xA2\xEF\xAF\xBE\xEF\xBB\xAE\xEF\xBB\x98\xEF\xBA\x97", "\xEF\xBA\x8F\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3\xEF\xBB\xA6\xEF\xAF\xBF\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBB\xA3", "\xEF\xBA\x96\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB3", "GPS", "IR \xEF\xBB\x9D\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBB\xA8\xEF\xAE\x90", "\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBA\xB7\xEF\xBB\xA1\xEF\xBA\xAA\xEF\xBB\x97", "\xEF\xBA\x9E\xEF\xBB\xA8\xEF\xBA\xB3\xEF\xBA\x90\xEF\xAF\xBF\xEF\xBA\xB7", "\xEF\xBB\xA9\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\xAB\xEF\xBA\x8E\xEF\xBB\xA3/\xEF\xBB\xA6\xEF\xAF\xBF\xEF\xBB\xA3\xEF\xBA\xAF", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xAF\xBF\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBA\x97" },
+    { "Wi-Fi \xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBA\xBC\xEF\xBA\x97\xEF\xBA\x8D", "Wi-Fi \xEF\xBA\x96\xEF\xBA\xB4\xEF\xAF\xBF\xEF\xBB\x9F", "Wi-Fi \xEF\xBB\x9E\xEF\xAF\xBF\xEF\xBB\xA0\xEF\xBA\xA4\xEF\xBA\x97", "Wi-Fi \xEF\xBB\x89\xEF\xBB\xBC\xEF\xBB\x83\xEF\xBA\x8D", "Wi-Fi \xEF\xBB\x9E\xEF\xBA\xA7\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\x97", "\xEF\xBB\xAA\xEF\xAE\x91\xEF\xBA\x92\xEF\xBA\xB7 \xEF\xBB\xA6\xEF\xAE\x91\xEF\xBA\xB3\xEF\xBA\x8D", "BT \xEF\xBB\xA6\xEF\xAE\x91\xEF\xBA\xB3\xEF\xBA\x8D", "\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\xBB \xEF\xBB\x92\xEF\xAF\xBF\xEF\xBB\x83", "\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\xBB \xEF\xBA\xAA\xEF\xBB\x9F\xEF\xBB\xAE\xEF\xBB\xA3" },
+    { "ASCII \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\xAE\xEF\xBA\xBB\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\x8B", "E \xEF\xAF\xBD\xEF\xBB\xA7\xEF\xBA\xA9\xEF\xBB\xAD\xEF\xBA\xB0\xEF\xBB\x93\xEF\xBA\x8D", "\xEF\xBA\x9E\xEF\xBB\xA8\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBA\xA9", "\xEF\xBA\x9E\xEF\xBB\xA8\xEF\xBA\xB3\xEF\xBA\x8F\xEF\xBA\x8E\xEF\xBA\x98\xEF\xBA\xB7", "\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBA\xB7\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBA\xA7", "\xEF\xAF\xBD\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBA\xB7\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\xAB", "\xEF\xBB\xA2\xEF\xBA\x98\xEF\xBA\xB4\xEF\xAF\xBF\xEF\xBA\xB3", "\xEF\xBB\xA9\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\x91\xEF\xBA\xAD\xEF\xBA\xA9" },
+    { "\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\xB8\xEF\xBB\xAB \xEF\xAE\x93\xEF\xBB\xA7\xEF\xBA\xAF", "\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBB\xA3\xEF\xBB\xAE\xEF\xBB\xA7\xEF\xBA\xAE\xEF\xAE\x90", "\xEF\xBA\xAE\xEF\xBB\xA4\xEF\xAF\xBE\xEF\xBA\x8E\xEF\xBA\x97", "\xEF\xBB\xA9\xEF\xBB\xAE\xEF\xBB\x97\xEF\xBB\x8D\xEF\xBA\x8D\xEF\xBA\xAE\xEF\xAD\xBC", "SOS \xEF\xBB\xA1\xEF\xBA\x8E\xEF\xAF\xBF\xEF\xAD\x98", "\xEF\xBA\xB1\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA3 \xEF\xBA\xAA\xEF\xAE\x90", "\xEF\xBA\xB2\xEF\xAF\xBE\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "\xEF\xAF\xBD\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA7", "\xEF\xBA\x8F\xEF\xBA\x8E\xEF\xBA\x98\xEF\xBA\xB7 \xEF\xBB\x92\xEF\xAF\xBF\xEF\xBB\x83" },
+    { "BT \xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBA\x92\xEF\xAF\xBF\xEF\xAE\x90", "BT \xEF\xBA\xB1\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\xA3", "BT \xEF\xBB\xAA\xEF\xBA\x8B\xEF\xBA\x8D\xEF\xBA\xAD\xEF\xBA\x8D", "\xEF\xAE\x93\xEF\xBB\xA7\xEF\xBA\xAD \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\x8E\xEF\xBB\xAB\xEF\xBA\x96\xEF\xBB\xA3\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA3", "\xEF\xAE\x8A\xEF\xBA\x8E\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBB\xAD \xEF\xBB\xA2\xEF\xAF\xBF\xEF\xBA\xB4\xEF\xBB\x98\xEF\xBA\x97", "\xEF\xBA\x96\xEF\xBB\xA7 \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\xAE\xEF\xAF\xBF\xEF\xBA\xB4\xEF\xBB\xA3 \xEF\xBA\xBD\xEF\xBA\xAE\xEF\xBB\x8B", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" },
+  },
+  { // HE
+    { "\xD7\x94\xD7\xA0\xD7\xA9 \xD7\x97\xD7\x95\xD7\x9C", "\xD7\x9F\xD7\x95\xD7\x91\xD7\xA9\xD7\x97\xD7\x9E", "\xD7\x9F\xD7\x95\xD7\xA2\xD7\xA9", "GPS", "IR \xD7\x98\xD7\x9C\xD7\xA9", "\xD7\x9D\xD7\x99\xD7\x93\xD7\xA2\xD7\xA6 \xD7\x93\xD7\x9E", "\xD7\xA2\xD7\x95\xD7\xA4\xD7\x99\xD7\xA9 \xD7\x93\xD7\x9E", "\xD7\x9F\xD7\x99\xD7\x95\xD7\x95\xD7\x9C/\xD7\x90\"\xD7\x94\xD7\x93\xD7\x9B", "\xD7\xAA\xD7\x95\xD7\xA8\xD7\x93\xD7\x92\xD7\x94" },
+    { "Wi-Fi \xD7\xA8\xD7\x95\xD7\x91\xD7\x99\xD7\x97", "Wi-Fi \xD7\xAA\xD7\x9E\xD7\x99\xD7\xA9\xD7\xA8", "Wi-Fi \xD7\x97\xD7\x95\xD7\xAA\xD7\x99\xD7\xA0", "Wi-Fi \xD7\xA2\xD7\x93\xD7\x99\xD7\x9E", "\xD7\xAA\xD7\x95\xD7\xA2\xD7\xA8\xD7\xA4\xD7\x94", "\xD7\xAA\xD7\xA9\xD7\xA8 \xD7\xAA\xD7\xA7\xD7\x99\xD7\xA8\xD7\xA1", "BT \xD7\xAA\xD7\xA7\xD7\x99\xD7\xA8\xD7\xA1", "\xD7\x9C\xD7\x95\xD7\xA7 \xD7\x9D\xD7\x95\xD7\xA8\xD7\x98\xD7\xA7\xD7\xA4\xD7\xA1", "\xD7\x9C\xD7\x99\xD7\x9C\xD7\xA6 \xD7\x9C\xD7\x9C\xD7\x95\xD7\x97\xD7\x9E" },
+    { "ASCII \xD7\xAA\xD7\x9C\xD7\x91\xD7\x98", "\xD7\xAA\xD7\x95\xD7\x93\xD7\x95\xD7\xA1\xD7\x99", "E \xD7\x99\xD7\xA4\xD7\xA1\xD7\x95\xD7\xAA", "\xD7\x9D\xD7\x95\xD7\x97 \xD7\x9F\xD7\xA9\xD7\x99\xD7\x99\xD7\x97", "\xD7\x94\xD7\xA6\xD7\x95\xD7\x90\xD7\xAA \xD7\x93\xD7\x9E", "\xD7\xA9\xD7\x9E\xD7\xA9 \xD7\xAA\xD7\x95\xD7\x9C\xD7\x99\xD7\xA2\xD7\xA4", "\xD7\xA8\xD7\x99\xD7\x95\xD7\x95\xD7\x90 \xD7\x92\xD7\x96\xD7\x9E", "\xD7\xAA\xD7\x9B\xD7\xA8\xD7\xA2\xD7\x9E \xD7\xA2\xD7\x93\xD7\x99\xD7\x9E", "\xD7\xAA\xD7\x95\xD7\x93\xD7\x95\xD7\x90" },
+    { "\xD7\xA8\xD7\xA8\xD7\x95\xD7\xA2\xD7\x9E \xD7\x9F\xD7\x95\xD7\xA2\xD7\xA9", "\xD7\xA8\xD7\xA4\xD7\x95\xD7\x98\xD7\xA1", "\xD7\xA8\xD7\x9E\xD7\x99\xD7\x99\xD7\x98", "\xD7\xA1\xD7\xA0\xD7\xA4", "SOS \xD7\xAA\xD7\x95\xD7\x90", "\xD7\xA1\xD7\xA8\xD7\x95\xD7\x9E \xD7\x93\xD7\x95\xD7\xA7", "\xD7\xA1\xD7\x99\xD7\xA8\xD7\x98\xD7\x98", "\xD7\xA8\xD7\x95\xD7\x99\xD7\xA6", "\xD7\x94\xD7\xA6\xD7\x95\xD7\x90\xD7\xAA .\xD7\x98\xD7\xA7\xD7\xA4\xD7\xA1" },
+    { "BT \xD7\xAA\xD7\x93\xD7\x9C\xD7\xA7\xD7\x9E", "BT \xD7\xA8\xD7\x91\xD7\x9B\xD7\xA2", "BT \xD7\xAA\xD7\x92\xD7\xA6\xD7\x9E", "\xD7\x9D\xD7\x99\xD7\xA2\xD7\x91\xD7\xA6 \xD7\xAA\xD7\x9C\xD7\x91\xD7\x98", "\xD7\x9D\xD7\x99\xD7\x93\xD7\x92\xD7\xA0", "\xD7\x97\xD7\xAA\xD7\x9E \xD7\xA7\xD7\x9C\xD7\x97\xD7\x9E", "\xD7\x9D\xD7\x99\xD7\x95\xD7\x95\xD7\xAA", "\xD7\x9A\xD7\x99\xD7\x9C\xD7\x95\xD7\x9E \xD7\x91\xD7\x97\xD7\x95\xD7\xA8", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" },
+  },
+  { // FR
+    { "Calendrier", "Calcul.", "Horloge", "GPS", "T\xC3\xA9l\xC3\xA9""com. IR", "Podom\xC3\xA8tre", "Inclinom.", "Terre/Sat", "Param\xC3\xA8tres" },
+    { "Wi-Fi conn.", "Wi-Fi liste", "Wi-Fi anal.", "Wi-Fi info", "Wi-Fi brou.", "Scan h\xC3\xB4tes", "Scan BT", "Spectre aud.", "G\xC3\xA9n. audio" },
+    { "Table ASCII", "\xC3\x89l\xC3\xA9ments", "Additifs E", "Temp\xC3\xA9rat.", "Acc\xC3\xA9l\xC3\xA9rom.", "Activ. sol.", "M\xC3\xA9t\xC3\xA9o", "Infos syst.", "\xC3\x80 propos" },
+    { "Alarme", "Chrono", "Minuteur", "Lampe", "Signal SOS", "Code Morse", "Tetris", "Dessin", "Spectre acc." },
+    { "Clavier BT", "Souris BT", "Pr\xC3\xA9sent. BT", "Couleurs", "R\xC3\xA9sistances", "Div. tens.", "Notes mus.", "Piste PCB", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" },
+  },
+  { // DE
+    { "Kalender", "Rechner", "Uhr", "GPS", "IR-Fernbed.", "Schrittz.", "Neigung", "Erde/Sat", "Einstell." },
+    { "Wi-Fi Verb.", "Wi-Fi Liste", "Wi-Fi Anal.", "Wi-Fi Info", "Wi-Fi St\xC3\xB6r.", "Host-Scan", "BT-Scan", "Audio-Spek.", "Tongener." },
+    { "ASCII-Tab.", "Elemente", "E-Nummern", "Temperatur", "Beschleun.", "Sonnenakt.", "Wetter", "Systeminfo", "\xC3\x9C""ber" },
+    { "Wecker", "Stoppuhr", "Timer", "Taschenl.", "SOS-Signal", "Morsecode", "Tetris", "Zeichnen", "Acc-Spekt." },
+    { "BT-Tastat.", "BT-Maus", "BT-Pr\xC3\xA4sent.", "Farbtabelle", "Widerst.", "Spannungst.", "Notentab.", "Leiterbahn", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" },
+  },
+  { // IT
+    { "Calendario", "Calcol.", "Orologio", "GPS", "Telecom. IR", "Contapassi", "Inclinom.", "Terra/Sat", "Impostaz." },
+    { "Wi-Fi conn.", "Wi-Fi lista", "Wi-Fi anal.", "Wi-Fi info", "Wi-Fi dist.", "Scan host", "Scan BT", "Spettro aud.", "Gen. audio" },
+    { "Tab. ASCII", "Elementi", "Additivi E", "Temperat.", "Accelerom.", "Att. solare", "Meteo", "Info sist.", "Info app" },
+    { "Sveglia", "Cronometro", "Timer", "Torcia", "Segnale SOS", "Codice Morse", "Tetris", "Disegno", "Spettro acc." },
+    { "Tastiera BT", "Mouse BT", "Present. BT", "Colori", "Resistori", "Part. tens.", "Note mus.", "Traccia PCB", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" },
+  },
+  { // ES
+    { "Calendario", "Calcul.", "Reloj", "GPS", "Mando IR", "Pod\xC3\xB3metro", "Inclin\xC3\xB3m.", "Tierra/Sat", "Ajustes" },
+    { "Wi-Fi conex.", "Wi-Fi lista", "Wi-Fi an\xC3\xA1l.", "Wi-Fi info", "Wi-Fi interf.", "Esc. hosts", "Esc. BT", "Esp. audio", "Gen. audio" },
+    { "Tabla ASCII", "Elementos", "Aditivos E", "Temperat.", "Aceler\xC3\xB3m.", "Act. solar", "Clima", "Info sist.", "Acerca de" },
+    { "Alarma", "Cron\xC3\xB3metro", "Temporiz.", "Linterna", "Se\xC3\xB1""al SOS", "C\xC3\xB3""digo Morse", "Tetris", "Dibujo", "Esp. acel." },
+    { "Teclado BT", "Rat\xC3\xB3n BT", "Present. BT", "Colores", "Resistores", "Div. tens.", "Notas mus.", "Pista PCB", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" },
+  },
+  { // PL
+    { "Kalendarz", "Kalkul.", "Zegar", "GPS", "Pilot IR", "Krokomierz", "Pochy\xC5\x82om.", "Ziemia/Sat", "Ustawienia" },
+    { "Wi-Fi po\xC5\x82.", "Wi-Fi lista", "Wi-Fi anal.", "Wi-Fi info", "Wi-Fi zak\xC5\x82.", "Skan host.", "Skan BT", "Widmo audio", "Gen. audio" },
+    { "Tab. ASCII", "Pierwiastki", "Dodatki E", "Temperat.", "Akcelerom.", "Akt. s\xC5\x82on.", "Pogoda", "Info syst.", "O programie" },
+    { "Budzik", "Stoper", "Minutnik", "Latarka", "Sygna\xC5\x82 SOS", "Alf. Morse", "Tetris", "Rysowanie", "Widmo akc." },
+    { "Klaw. BT", "Mysz BT", "Prezent. BT", "Kolory", "Rezystory", "Dziel. nap.", "Tabela nut", "\xC5\x9A""cie\xC5\xBCka PCB", "Wi-Fi SDR" },
+    { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "", "", "", "", "", "" },
+  },
+};
+
+const char* UI_SETTINGS_TITLES[UI_LANG_COUNT][12] = {
+  { "Wi-Fi power", "Display light intensity", "Display light time", "Touch vibration", "Touch sensitivity", "Charge current", "Power settings", "Wake-up condition", "Interface language", "Interface style", "Lora frequency", "CPU frequency" }, // EN
+  { "\xCF\xE8\xF2\xE0\xED\xE8\xE5 Wi-Fi", "\xDF\xF0\xEA\xEE\xF1\xF2\xFC \xFD\xEA\xF0\xE0\xED\xE0", "\xC2\xF0\xE5\xEC\xFF \xEF\xEE\xE4\xF1\xE2\xE5\xF2\xEA\xE8", "\xC2\xE8\xE1\xF0\xEE\xEE\xF2\xEA\xEB\xE8\xEA", "\xD7\xF3\xE2\xF1\xF2\xE2. \xF2\xE0\xF7\xF1\xEA\xF0\xE8\xED\xE0", "\xD2\xEE\xEA \xE7\xE0\xF0\xFF\xE4\xEA\xE8", "\xCF\xE8\xF2\xE0\xED\xE8\xE5 \xEC\xEE\xE4\xF3\xEB\xE5\xE9", "\xD3\xF1\xEB\xEE\xE2\xE8\xE5 \xEF\xF0\xEE\xE1\xF3\xE6\xE4.", "\xDF\xE7\xFB\xEA \xE8\xED\xF2\xE5\xF0\xF4\xE5\xE9\xF1\xE0", "\xD1\xF2\xE8\xEB\xFC \xE8\xED\xF2\xE5\xF0\xF4\xE5\xE9\xF1\xE0", "\xD7\xE0\xF1\xF2\xEE\xF2\xE0 LoRa", "\xD7\xE0\xF1\xF2\xEE\xF2\xE0 CPU" }, // RU
+  { "Wi-Fi \xE7\x94\xB5\xE6\xBA\x90", "\xE5\xB1\x8F\xE5\xB9\x95\xE4\xBA\xAE\xE5\xBA\xA6", "\xE8\x83\x8C\xE5\x85\x89\xE6\x97\xB6\xE9\x97\xB4", "\xE8\xA7\xA6\xE6\x8E\xA7\xE6\x8C\xAF\xE5\x8A\xA8", "\xE8\xA7\xA6\xE6\x8E\xA7\xE7\x81\xB5\xE6\x95\x8F\xE5\xBA\xA6", "\xE5\x85\x85\xE7\x94\xB5\xE7\x94\xB5\xE6\xB5\x81", "\xE6\xA8\xA1\xE5\x9D\x97\xE7\x94\xB5\xE6\xBA\x90", "\xE5\x94\xA4\xE9\x86\x92\xE6\x9D\xA1\xE4\xBB\xB6", "\xE7\x95\x8C\xE9\x9D\xA2\xE8\xAF\xAD\xE8\xA8\x80", "\xE7\x95\x8C\xE9\x9D\xA2\xE9\xA3\x8E\xE6\xA0\xBC", "LoRa \xE4\xB8\xBB\xE9\xA2\x91", "CPU \xE4\xB8\xBB\xE9\xA2\x91" }, // ZH
+  { "Wi-Fi \xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x83", "\xEF\xBA\x94\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x89\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xB3", "\xEF\xBA\x93\xEF\xBA\x80\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBA\x93\xEF\xBA\xAA\xEF\xBB\xA3", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3", "\xEF\xBB\xA6\xEF\xBA\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xB4\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBA\x87", "\xEF\xBB\x85\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBB\x81\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xBA\xB7", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\x90\xEF\xBB\x9F", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x82\xEF\xBB\xA4\xEF\xBB\xA7", "LoRa \xEF\xBA\xA9\xEF\xBA\xA9\xEF\xBA\xAE\xEF\xBA\x97", "CPU \xEF\xBA\xA9\xEF\xBA\xA9\xEF\xBA\xAE\xEF\xBA\x97" }, // AR
+  { "Wi-Fi \xEF\xBB\x95\xEF\xBA\xAE\xEF\xBA\x91", "\xEF\xBB\xAA\xEF\xBA\xA4\xEF\xBB\x94\xEF\xBA\xBB \xEF\xAF\xBD\xEF\xAF\xBE\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBA\xB7\xEF\xBB\xAD\xEF\xBA\xAD", "\xEF\xBB\xAA\xEF\xBA\xA4\xEF\xBB\x94\xEF\xBA\xBB \xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA7 \xEF\xBB\xA5\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBA\xAF", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\x9F \xEF\xBA\xB5\xEF\xBA\xAF\xEF\xBA\xAE\xEF\xBB\x9F", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\x9F \xEF\xBA\x96\xEF\xAF\xBF\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3", "\xEF\xAE\x8A\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB7 \xEF\xBB\xA5\xEF\xBA\x8E\xEF\xAF\xBE\xEF\xBA\xAE\xEF\xBA\x9F", "\xEF\xBB\x95\xEF\xBA\xAE\xEF\xBA\x91 \xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xAF\xBF\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBA\x97", "\xEF\xAF\xBC\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBA\x91 \xEF\xBB\x81\xEF\xBA\xAE\xEF\xBA\xB7", "\xEF\xBB\x82\xEF\xBA\x91\xEF\xBA\x8D\xEF\xBA\xAD \xEF\xBB\xA5\xEF\xBA\x8E\xEF\xBA\x91\xEF\xBA\xAF", "\xEF\xBB\x82\xEF\xBA\x91\xEF\xBA\x8D\xEF\xBA\xAD \xEF\xAE\x8F\xEF\xBA\x92\xEF\xBA\xB3", "LoRa \xEF\xBA\xB2\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xAE\x90\xEF\xBA\xAE\xEF\xBB\x93", "CPU \xEF\xBA\xB2\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xAE\x90\xEF\xBA\xAE\xEF\xBB\x93" }, // FA
+  { "Wi-Fi \xD7\x9C\xD7\x9E\xD7\xA9\xD7\x97", "\xD7\x9A\xD7\xA1\xD7\x9E \xD7\xAA\xD7\x95\xD7\xA8\xD7\x99\xD7\x94\xD7\x91", "\xD7\x94\xD7\xA8\xD7\x95\xD7\x90\xD7\xAA \xD7\x9F\xD7\x9E\xD7\x96", "\xD7\xA2\xD7\x92\xD7\x9E \xD7\x98\xD7\x98\xD7\xA8", "\xD7\xA2\xD7\x92\xD7\x9E \xD7\xAA\xD7\x95\xD7\xA9\xD7\x99\xD7\x92\xD7\xA8", "\xD7\x94\xD7\xA0\xD7\x99\xD7\xA2\xD7\x98 \xD7\x9D\xD7\xA8\xD7\x96", "\xD7\x9C\xD7\x9E\xD7\xA9\xD7\x97 \xD7\xAA\xD7\x95\xD7\xA8\xD7\x93\xD7\x92\xD7\x94", "\xD7\x94\xD7\x9E\xD7\x9B\xD7\xA9\xD7\x94 \xD7\x99\xD7\x90\xD7\xA0\xD7\xAA", "\xD7\xA7\xD7\xA9\xD7\x9E\xD7\x9E \xD7\xAA\xD7\xA4\xD7\xA9", "\xD7\xA7\xD7\xA9\xD7\x9E\xD7\x9E \xD7\x9F\xD7\x95\xD7\xA0\xD7\x92\xD7\xA1", "LoRa \xD7\xA8\xD7\x93\xD7\xAA", "CPU \xD7\xA8\xD7\x93\xD7\xAA" }, // HE
+  { "Aliment. Wi-Fi", "Luminosit\xC3\xA9", "Dur\xC3\xA9""e \xC3\xA9""clairage", "Vibration tactile", "Sensibilit\xC3\xA9 tact.", "Courant charge", "Gestion \xC3\xA9nergie", "Condition r\xC3\xA9veil", "Langue interface", "Style interface", "Fr\xC3\xA9quence LoRa", "Fr\xC3\xA9quence CPU" }, // FR
+  { "Wi-Fi Strom", "Display-Helligk.", "Display-Leuchtd.", "Touch-Vibration", "Touch-Empfindl.", "Ladestrom", "Energie-Einst.", "Weckbedingung", "Sprache", "Oberfl\xC3\xA4""chenstil", "LoRa-Frequenz", "CPU-Frequenz" }, // DE
+  { "Energia Wi-Fi", "Luminosit\xC3\xA0", "Tempo retroill.", "Vibrazione touch", "Sensibilit\xC3\xA0 touch", "Corrente carica", "Impost. energia", "Condiz. risveglio", "Lingua interf.", "Stile interf.", "Frequenza LoRa", "Frequenza CPU" }, // IT
+  { "Energ\xC3\xAD""a Wi-Fi", "Brillo pantalla", "Tiempo de luz", "Vibraci\xC3\xB3n t\xC3\xA1""ctil", "Sensib. t\xC3\xA1""ctil", "Corriente carga", "Ajustes energ\xC3\xAD""a", "Cond. despertar", "Idioma interfaz", "Estilo interfaz", "Frecuencia LoRa", "Frecuencia CPU" }, // ES
+  { "Zasilanie Wi-Fi", "Jasno\xC5\x9B\xC4\x87 ekranu", "Czas pod\xC5\x9Bwietl.", "Wibracja dotyku", "Czu\xC5\x82o\xC5\x9B\xC4\x87 dotyku", "Pr\xC4\x85""d \xC5\x82""adowania", "Zasilanie mod.", "Warunek wybudz.", "J\xC4\x99zyk interfejsu", "Styl interfejsu", "Cz\xC4\x99st. LoRa", "Cz\xC4\x99st. CPU" }, // PL
+};
+
+const char* UI_LANG_NAMES[UI_LANG_COUNT][UI_LANG_COUNT] = {
+  { "English", "Russian", "Chinese (Simp.)", "Arabic", "Persian", "Hebrew", "French", "German", "Italian", "Spanish", "Polish" }, // EN
+  { "\xC0\xED\xE3\xEB\xE8\xE9\xF1\xEA\xE8\xE9", "\xD0\xF3\xF1\xF1\xEA\xE8\xE9", "\xCA\xE8\xF2\xE0\xE9\xF1\xEA\xE8\xE9 (\xF3\xEF\xF0.)", "\xC0\xF0\xE0\xE1\xF1\xEA\xE8\xE9", "\xD4\xE0\xF0\xF1\xE8", "\xC8\xE2\xF0\xE8\xF2", "\xD4\xF0\xE0\xED\xF6\xF3\xE7\xF1\xEA\xE8\xE9", "\xCD\xE5\xEC\xE5\xF6\xEA\xE8\xE9", "\xC8\xF2\xE0\xEB\xFC\xFF\xED\xF1\xEA\xE8\xE9", "\xC8\xF1\xEF\xE0\xED\xF1\xEA\xE8\xE9", "\xCF\xEE\xEB\xFC\xF1\xEA\xE8\xE9" }, // RU
+  { "\xE8\x8B\xB1\xE8\xAF\xAD", "\xE4\xBF\x84\xE8\xAF\xAD", "\xE7\xAE\x80\xE4\xBD\x93\xE4\xB8\xAD\xE6\x96\x87", "\xE9\x98\xBF\xE6\x8B\x89\xE4\xBC\xAF\xE8\xAF\xAD", "\xE6\xB3\xA2\xE6\x96\xAF\xE8\xAF\xAD", "\xE5\xB8\x8C\xE4\xBC\xAF\xE6\x9D\xA5\xE8\xAF\xAD", "\xE6\xB3\x95\xE8\xAF\xAD", "\xE5\xBE\xB7\xE8\xAF\xAD", "\xE6\x84\x8F\xE5\xA4\xA7\xE5\x88\xA9\xE8\xAF\xAD", "\xE8\xA5\xBF\xE7\x8F\xAD\xE7\x89\x99\xE8\xAF\xAD", "\xE6\xB3\xA2\xE5\x85\xB0\xE8\xAF\xAD" }, // ZH
+  { "\xEF\xBA\x94\xEF\xBB\xB3\xEF\xBA\xB0\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\xA0\xEF\xBB\xA7\xEF\xBB\xB9\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB3\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\x84\xEF\xBA\xB4\xEF\xBA\x92\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\xB4\xEF\xBB\xA8\xEF\xBB\xB4\xEF\xBA\xBC\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\x91\xEF\xBA\xAE\xEF\xBB\x8C\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB3\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\x94\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB3\xEF\xBA\xAE\xEF\xBA\x92\xEF\xBB\x8C\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB4\xEF\xBB\xA7\xEF\xBA\xAE\xEF\xBB\x94\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBB\x9F\xEF\xBA\x8E\xEF\xBB\x84\xEF\xBB\xB3\xEF\xBB\xB9\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB4\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xBA\x92\xEF\xBA\xB3\xEF\xBB\xB9\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBB\xB3\xEF\xBA\xAA\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBB\xAE\xEF\xBA\x92\xEF\xBB\x9F\xEF\xBA\x8D" }, // AR
+  { "\xEF\xAF\xBD\xEF\xBA\xB4\xEF\xAF\xBF\xEF\xBB\xA0\xEF\xAE\x95\xEF\xBB\xA7\xEF\xBA\x8D", "\xEF\xAF\xBD\xEF\xBA\xB3\xEF\xBB\xAD\xEF\xBA\xAD", "\xEF\xBB\xA9\xEF\xBA\xA9\xEF\xBA\x8E\xEF\xBA\xB3 \xEF\xAF\xBD\xEF\xBB\xA8\xEF\xAF\xBF\xEF\xAD\xBC", "\xEF\xAF\xBD\xEF\xBA\x91\xEF\xBA\xAE\xEF\xBB\x8B", "\xEF\xAF\xBD\xEF\xBA\xB3\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\x93", "\xEF\xAF\xBC\xEF\xBA\xAE\xEF\xBA\x92\xEF\xBB\x8B", "\xEF\xAF\xBC\xEF\xBB\xAE\xEF\xBA\xB4\xEF\xBB\xA7\xEF\xBA\x8D\xEF\xBA\xAE\xEF\xBB\x93", "\xEF\xAF\xBD\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x81", "\xEF\xAF\xBD\xEF\xAF\xBE\xEF\xBA\x8E\xEF\xAF\xBF\xEF\xBB\x9F\xEF\xBA\x8E\xEF\xBA\x98\xEF\xAF\xBE\xEF\xBA\x8D", "\xEF\xAF\xBD\xEF\xAF\xBE\xEF\xBA\x8E\xEF\xAF\xBF\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xAD\x99\xEF\xBA\xB3\xEF\xBA\x8D", "\xEF\xAF\xBD\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xBA\x98\xEF\xBA\xB4\xEF\xBB\xAC\xEF\xBB\x9F" }, // FA
+  { "\xD7\xAA\xD7\x99\xD7\x9C\xD7\x92\xD7\xA0\xD7\x90", "\xD7\xAA\xD7\x99\xD7\xA1\xD7\x95\xD7\xA8", "\xD7\x94\xD7\x98\xD7\x95\xD7\xA9\xD7\xA4 \xD7\xAA\xD7\x99\xD7\xA0\xD7\x99\xD7\xA1", "\xD7\xAA\xD7\x99\xD7\x91\xD7\xA8\xD7\xA2", "\xD7\xAA\xD7\x99\xD7\xA1\xD7\xA8\xD7\xA4", "\xD7\xAA\xD7\x99\xD7\xA8\xD7\x91\xD7\xA2", "\xD7\xAA\xD7\x99\xD7\xAA\xD7\xA4\xD7\xA8\xD7\xA6", "\xD7\xAA\xD7\x99\xD7\xA0\xD7\x9E\xD7\xA8\xD7\x92", "\xD7\xAA\xD7\x99\xD7\xA7\xD7\x9C\xD7\x98\xD7\x99\xD7\x90", "\xD7\xAA\xD7\x99\xD7\x93\xD7\xA8\xD7\xA4\xD7\xA1", "\xD7\xAA\xD7\x99\xD7\xA0\xD7\x9C\xD7\x95\xD7\xA4" }, // HE
+  { "Anglais", "Russe", "Chinois (simp.)", "Arabe", "Persan", "H\xC3\xA9""breu", "Fran\xC3\xA7""ais", "Allemand", "Italien", "Espagnol", "Polonais" }, // FR
+  { "Englisch", "Russisch", "Chinesisch", "Arabisch", "Persisch", "Hebr\xC3\xA4isch", "Franz\xC3\xB6sisch", "Deutsch", "Italienisch", "Spanisch", "Polnisch" }, // DE
+  { "Inglese", "Russo", "Cinese (semp.)", "Arabo", "Persiano", "Ebraico", "Francese", "Tedesco", "Italiano", "Spagnolo", "Polacco" }, // IT
+  { "Ingl\xC3\xA9s", "Ruso", "Chino (simp.)", "\xC3\x81rabe", "Persa", "Hebreo", "Franc\xC3\xA9s", "Alem\xC3\xA1n", "Italiano", "Espa\xC3\xB1ol", "Polaco" }, // ES
+  { "Angielski", "Rosyjski", "Chi\xC5\x84ski (upr.)", "Arabski", "Perski", "Hebrajski", "Francuski", "Niemiecki", "W\xC5\x82oski", "Hiszpa\xC5\x84ski", "Polski" }, // PL
+};
+
+const char* UI_STYLE_NAMES[UI_LANG_COUNT][10] = {
+  { "Color", "Red", "Green", "Blue", "White", "Yellow", "Pink", "Cyan", "Orange", "White inverted" }, // EN
+  { "\xD6\xE2\xE5\xF2\xED\xEE\xE9", "\xCA\xF0\xE0\xF1\xED\xFB\xE9", "\xC7\xE5\xEB\xE5\xED\xFB\xE9", "\xD1\xE8\xED\xE8\xE9", "\xC1\xE5\xEB\xFB\xE9", "\xC6\xE5\xEB\xF2\xFB\xE9", "\xD0\xEE\xE7\xEE\xE2\xFB\xE9", "\xC3\xEE\xEB\xF3\xE1\xEE\xE9", "\xCE\xF0\xE0\xED\xE6\xE5\xE2\xFB\xE9", "\xC1\xE5\xEB\xFB\xE9 \xE8\xED\xE2\xE5\xF0\xF2." }, // RU
+  { "\xE5\xBD\xA9\xE8\x89\xB2", "\xE7\xBA\xA2\xE8\x89\xB2", "\xE7\xBB\xBF\xE8\x89\xB2", "\xE8\x93\x9D\xE8\x89\xB2", "\xE7\x99\xBD\xE8\x89\xB2", "\xE9\xBB\x84\xE8\x89\xB2", "\xE7\xB2\x89\xE8\x89\xB2", "\xE9\x9D\x92\xE8\x93\x9D\xE8\x89\xB2", "\xE6\xA9\x99\xE8\x89\xB2", "\xE5\x8F\x8D\xE8\x89\xB2\xE7\x99\xBD" }, // ZH
+  { "\xEF\xBB\xA5\xEF\xBB\xAE\xEF\xBB\xA0\xEF\xBB\xA3", "\xEF\xBA\xAE\xEF\xBB\xA4\xEF\xBA\xA3\xEF\xBA\x83", "\xEF\xBA\xAE\xEF\xBB\x80\xEF\xBA\xA7\xEF\xBA\x83", "\xEF\xBB\x95\xEF\xBA\xAD\xEF\xBA\xAF\xEF\xBA\x83", "\xEF\xBA\xBE\xEF\xBB\xB4\xEF\xBA\x91\xEF\xBA\x83", "\xEF\xBA\xAE\xEF\xBB\x94\xEF\xBA\xBB\xEF\xBA\x83", "\xEF\xBB\xB1\xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBB\xAD", "\xEF\xBB\xB1\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBA\xB3", "\xEF\xBB\xB2\xEF\xBB\x9F\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBA\x97\xEF\xBA\xAE\xEF\xBA\x91", "\xEF\xBA\xB1\xEF\xBB\xAE\xEF\xBB\x9C\xEF\xBB\x8C\xEF\xBB\xA3 \xEF\xBA\xBE\xEF\xBB\xB4\xEF\xBA\x91\xEF\xBA\x83" }, // AR
+  { "\xEF\xAF\xBD\xEF\xAE\x95\xEF\xBB\xA7\xEF\xBA\xAD", "\xEF\xBA\xB0\xEF\xBB\xA3\xEF\xBA\xAE\xEF\xBB\x97", "\xEF\xBA\xB0\xEF\xBA\x92\xEF\xBA\xB3", "\xEF\xAF\xBD\xEF\xBA\x91\xEF\xBA\x81", "\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBB\x94\xEF\xBA\xB3", "\xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBA\xAF", "\xEF\xAF\xBD\xEF\xBA\x97\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBA\xBB", "\xEF\xAF\xBC\xEF\xBA\x8D\xEF\xBB\xA9\xEF\xBA\xAF\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xAF\xBF\xEF\xBB\x93", "\xEF\xAF\xBD\xEF\xBA\xA0\xEF\xBB\xA7\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xA7", "\xEF\xBA\xB1\xEF\xBB\xAE\xEF\xAE\x91\xEF\xBB\x8C\xEF\xBB\xA3 \xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBB\x94\xEF\xBA\xB3" }, // FA
+  { "\xD7\x99\xD7\xA0\xD7\x95\xD7\xA2\xD7\x91\xD7\xA6", "\xD7\x9D\xD7\x95\xD7\x93\xD7\x90", "\xD7\xA7\xD7\x95\xD7\xA8\xD7\x99", "\xD7\x9C\xD7\x95\xD7\x97\xD7\x9B", "\xD7\x9F\xD7\x91\xD7\x9C", "\xD7\x91\xD7\x95\xD7\x94\xD7\xA6", "\xD7\x93\xD7\x95\xD7\xA8\xD7\x95", "\xD7\x9F\xD7\x90\xD7\x99\xD7\xA6", "\xD7\x9D\xD7\x95\xD7\xAA\xD7\x9B", "\xD7\x9A\xD7\x95\xD7\xA4\xD7\x94 \xD7\x9F\xD7\x91\xD7\x9C" }, // HE
+  { "Couleur", "Rouge", "Vert", "Bleu", "Blanc", "Jaune", "Rose", "Cyan", "Orange", "Blanc inv." }, // FR
+  { "Farbig", "Rot", "Gr\xC3\xBCn", "Blau", "Wei\xC3\x9F", "Gelb", "Rosa", "Cyan", "Orange", "Wei\xC3\x9F inv." }, // DE
+  { "Colore", "Rosso", "Verde", "Blu", "Bianco", "Giallo", "Rosa", "Ciano", "Arancio", "Bianco inv." }, // IT
+  { "Color", "Rojo", "Verde", "Azul", "Blanco", "Amarillo", "Rosa", "Cian", "Naranja", "Blanco inv." }, // ES
+  { "Kolor", "Czerwony", "Zielony", "Niebieski", "Bia\xC5\x82y", "\xC5\xBB\xC3\xB3\xC5\x82ty", "R\xC3\xB3\xC5\xBCowy", "B\xC5\x82\xC4\x99kitny", "Pomara\xC5\x84""cz.", "Bia\xC5\x82y odwr." }, // PL
+};
+
+enum UiStrId : uint8_t {
+  UIS_OK = 0,
+  UIS_CANCEL = 1,
+  UIS_ON = 2,
+  UIS_OFF = 3,
+  UIS_ENABLED = 4,
+  UIS_DISABLED = 5,
+  UIS_NEVER_OFF = 6,
+  UIS_SEC_UNIT = 7,
+  UIS_WIFI_ENABLED = 8,
+  UIS_WIFI_AUTO = 9,
+  UIS_GLOBAL_RADIO_ON = 10,
+  UIS_GLOBAL_RADIO_OFF = 11,
+  UIS_AUTO_JOIN_ON = 12,
+  UIS_AUTO_JOIN_OFF = 13,
+  UIS_WAKE_GESTURE = 14,
+  UIS_TAP2 = 15,
+  UIS_TAP3 = 16,
+  UIS_WAKE_TOUCH = 17,
+  UIS_WAKE_BMA423 = 18,
+  UIS_WAKE_BUTTON = 19,
+  UIS_WAKE_MIN_ONE = 20,
+  UIS_GPS_POWER = 21,
+  UIS_LORA_POWER = 22,
+  UIS_AXP_LIMIT = 23,
+  UIS_AXP_RAILS = 24,
+  UIS_TAP_SHORT = 25,
+  UIS_CSI_WIFI_DISABLED = 26,
+  UIS_CSI_ENABLE_HINT = 27,
+  UIS_CSI_STILL = 28,
+  UIS_CSI_MOTION = 29,
+  UIS_CSI_TITLE = 30,
+  UIS_CSI_BASELINE = 31,
+  UIS_COUNT = 32
+};
+
+const char* UI_STR[UI_LANG_COUNT][UIS_COUNT] = {
+  { "OK", "Cancel", "ON", "OFF", "ENABLED", "DISABLED", "NEVER OFF", "s", "Wi-Fi enabled", "Wi-Fi autoconnect", "Global radio ON", "Global radio OFF", "Auto-join ON", "Auto-join OFF", "Screen wake gesture:", "2x TAP", "3x TAP", "Touch", "BMA423", "Button", "Select at least 1 wake source", "GPS power", "LoRa power", "AXP2101 battery limit", "AXP2101 LDO rails", "tap", "Wi-Fi is disabled", "Enable in Settings -> Wi-Fi power", "STILL", "MOTION!", "CSI Motion", "Baseline" }, // EN
+  { "OK", "\xCE\xF2\xEC\xE5\xED\xE0", "\xC2\xCA\xCB", "\xC2\xDB\xCA\xCB", "\xC2\xCA\xCB\xDE\xD7\xC5\xCD\xCE", "\xC2\xDB\xCA\xCB\xDE\xD7\xC5\xCD\xCE", "\xC2\xD1\xC5\xC3\xC4\xC0 \xC2\xCA\xCB", "\xF1", "Wi-Fi \xE2\xEA\xEB\xFE\xF7\xE5\xED", "\xC0\xE2\xF2\xEE\xEF\xEE\xE4\xEA\xEB\xFE\xF7\xE5\xED\xE8\xE5", "\xD0\xE0\xE4\xE8\xEE\xEC\xEE\xE4\xF3\xEB\xFC \xC2\xCA\xCB", "\xD0\xE0\xE4\xE8\xEE\xEC\xEE\xE4\xF3\xEB\xFC \xC2\xDB\xCA\xCB", "\xC0\xE2\xF2\xEE\xEF\xEE\xE4\xEA\xEB. \xC2\xCA\xCB", "\xC0\xE2\xF2\xEE\xEF\xEE\xE4\xEA\xEB. \xC2\xDB\xCA\xCB", "\xC6\xE5\xF1\xF2 \xEF\xF0\xEE\xE1\xF3\xE6\xE4\xE5\xED\xE8\xFF:", "2x \xD2\xC0\xCF", "3x \xD2\xC0\xCF", "\xD2\xE0\xF7\xF1\xEA\xF0\xE8\xED", "BMA423", "\xCA\xED\xEE\xEF\xEA\xE0", "\xC2\xFB\xE1\xE5\xF0\xE8\xF2\xE5 \xEC\xE8\xED. 1 \xE8\xF1\xF2\xEE\xF7\xED\xE8\xEA", "\xCF\xE8\xF2\xE0\xED\xE8\xE5 GPS", "\xCF\xE8\xF2\xE0\xED\xE8\xE5 LoRa", "\xCB\xE8\xEC\xE8\xF2 \xE1\xE0\xF2\xE0\xF0\xE5\xE8 AXP2101", "\xCB\xE8\xED\xE8\xE8 LDO AXP2101", "\xF2\xE0\xEF", "Wi-Fi \xE2\xFB\xEA\xEB\xFE\xF7\xE5\xED", "\xC2\xEA\xEB\xFE\xF7\xE8\xF2\xE5 \xE2 \xCD\xE0\xF1\xF2\xF0\xEE\xE9\xEA\xE0\xF5", "\xCF\xCE\xCA\xCE\xC9", "\xC4\xC2\xC8\xC6\xC5\xCD\xC8\xC5", "\xC4\xE2\xE8\xE6\xE5\xED\xE8\xE5 CSI", "\xC1\xE0\xE7\xE0" }, // RU
+  { "\xE7\xA1\xAE\xE5\xAE\x9A", "\xE5\x8F\x96\xE6\xB6\x88", "\xE5\xBC\x80", "\xE5\x85\xB3", "\xE5\xB7\xB2\xE5\xBC\x80\xE5\x90\xAF", "\xE5\xB7\xB2\xE5\x85\xB3\xE9\x97\xAD", "\xE5\xB8\xB8\xE4\xBA\xAE", "\xE7\xA7\x92", "Wi-Fi \xE5\xBC\x80\xE5\x85\xB3", "\xE8\x87\xAA\xE5\x8A\xA8\xE8\xBF\x9E\xE6\x8E\xA5", "\xE6\x97\xA0\xE7\xBA\xBF\xE5\xB7\xB2\xE5\xBC\x80\xE5\x90\xAF", "\xE6\x97\xA0\xE7\xBA\xBF\xE5\xB7\xB2\xE5\x85\xB3\xE9\x97\xAD", "\xE8\x87\xAA\xE5\x8A\xA8\xE8\xBF\x9E\xE6\x8E\xA5\xE5\xBC\x80", "\xE8\x87\xAA\xE5\x8A\xA8\xE8\xBF\x9E\xE6\x8E\xA5\xE5\x85\xB3", "\xE5\x94\xA4\xE9\x86\x92\xE6\x89\x8B\xE5\x8A\xBF:", "\xE5\x8F\x8C\xE5\x87\xBB", "\xE4\xB8\x89\xE5\x87\xBB", "\xE8\xA7\xA6\xE6\x8E\xA7\xE5\xB1\x8F", "BMA423", "\xE6\x8C\x89\xE9\x94\xAE", "\xE8\x87\xB3\xE5\xB0\x91\xE9\x80\x89\xE6\x8B\xA9""1\xE9\xA1\xB9", "GPS \xE7\x94\xB5\xE6\xBA\x90", "LoRa \xE7\x94\xB5\xE6\xBA\x90", "AXP2101 \xE9\x99\x90\xE6\xB5\x81", "AXP2101 \xE4\xBE\x9B\xE7\x94\xB5", "\xE5\x87\xBB", "Wi-Fi \xE5\xB7\xB2\xE5\x85\xB3\xE9\x97\xAD", "\xE8\xAF\xB7\xE5\x9C\xA8\xE8\xAE\xBE\xE7\xBD\xAE\xE4\xB8\xAD\xE5\xBC\x80\xE5\x90\xAF", "\xE9\x9D\x99\xE6\xAD\xA2", "\xE7\xA7\xBB\xE5\x8A\xA8!", "CSI \xE7\xA7\xBB\xE5\x8A\xA8", "\xE6\xA0\xA1\xE5\x87\x86\xE5\x9F\xBA\xE5\x87\x86" }, // ZH
+  { "\xEF\xBB\x96\xEF\xBB\x93\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\xA3", "\xEF\xBA\x80\xEF\xBA\x8E\xEF\xBB\x90\xEF\xBB\x9F\xEF\xBA\x87", "\xEF\xBB\x9E\xEF\xBB\xB4\xEF\xBB\x90\xEF\xBA\xB8\xEF\xBA\x97", "\xEF\xBB\x91\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBA\x87", "\xEF\xBB\x9E\xEF\xBB\x8C\xEF\xBB\x94\xEF\xBB\xA3", "\xEF\xBB\x9E\xEF\xBB\x84\xEF\xBB\x8C\xEF\xBB\xA3", "\xEF\xBB\xA2\xEF\xBA\x8B\xEF\xBA\x8D\xEF\xBA\xA9", "\xEF\xBA\x99", "Wi-Fi \xEF\xBB\x9E\xEF\xBB\xB4\xEF\xBB\x8C\xEF\xBB\x94\xEF\xBA\x97", "\xEF\xBB\xB2\xEF\xBA\x8B\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA0\xEF\xBA\x97 \xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBA\xBC\xEF\xBA\x97\xEF\xBA\x8D", "\xEF\xBB\x9E\xEF\xBB\xA4\xEF\xBB\x8C\xEF\xBB\xB3 \xEF\xBB\xB2\xEF\xBB\x9C\xEF\xBB\xA0\xEF\xBA\xB3\xEF\xBB\xBC\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x92\xEF\xBB\x97\xEF\xBB\xAE\xEF\xBA\x98\xEF\xBB\xA3 \xEF\xBB\xB2\xEF\xBB\x9C\xEF\xBB\xA0\xEF\xBA\xB3\xEF\xBB\xBC\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x9E\xEF\xBB\xA4\xEF\xBB\x8C\xEF\xBB\xB3 \xEF\xBB\xB2\xEF\xBA\x8B\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA0\xEF\xBA\x97", "\xEF\xBB\x92\xEF\xBB\x97\xEF\xBB\xAE\xEF\xBA\x98\xEF\xBB\xA3 \xEF\xBB\xB2\xEF\xBA\x8B\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA0\xEF\xBA\x97", ":\xEF\xBB\x85\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBA\x93\xEF\xBA\x80\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBB\xB3\xEF\xBA\x87", "\xEF\xBB\xA5\xEF\xBA\x8E\xEF\xBA\x97\xEF\xBA\xAE\xEF\xBB\x98\xEF\xBB\xA7", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xAE\xEF\xBB\x98\xEF\xBB\xA7 3", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D", "BMA423", "\xEF\xBA\xAD\xEF\xBA\xB0\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\xA3\xEF\xBA\x8D\xEF\xBB\xAD \xEF\xBA\x8D\xEF\xBA\xAD\xEF\xBA\xAA\xEF\xBA\xBC\xEF\xBB\xA3 \xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\xA7\xEF\xBA\x8D", "GPS \xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x83", "LoRa \xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x83", "AXP2101 \xEF\xBB\xA6\xEF\xBA\xA4\xEF\xBA\xB7 \xEF\xBA\xAA\xEF\xBA\xA3", "AXP2101 \xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x83", "\xEF\xBA\x93\xEF\xBA\xAE\xEF\xBB\x98\xEF\xBB\xA7", "\xEF\xBB\x92\xEF\xBB\x97\xEF\xBB\xAE\xEF\xBA\x98\xEF\xBB\xA3 Wi-Fi", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBB\xA6\xEF\xBB\xA3 \xEF\xBB\x9E\xEF\xBB\x8C\xEF\xBB\x93", "\xEF\xBB\xA5\xEF\xBB\xAE\xEF\xBB\x9C\xEF\xBA\xB3", "!\xEF\xBA\x94\xEF\xBB\x9B\xEF\xBA\xAE\xEF\xBA\xA3", "CSI \xEF\xBA\x94\xEF\xBB\x9B\xEF\xBA\xAE\xEF\xBA\xA3", "\xEF\xBB\x8A\xEF\xBA\x9F\xEF\xBA\xAE\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D" }, // AR
+  { "\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xAF\xBE\xEF\xBA\x8E\xEF\xBA\x97", "\xEF\xBB\xAE\xEF\xBB\x90\xEF\xBB\x9F", "\xEF\xBB\xA6\xEF\xBA\xB7\xEF\xBB\xAD\xEF\xBA\xAD", "\xEF\xBA\xB5\xEF\xBB\xAE\xEF\xBB\xA3\xEF\xBA\x8E\xEF\xBA\xA7", "\xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBB\x8C\xEF\xBB\x93", "\xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBB\x8C\xEF\xBB\x93\xEF\xBA\xAE\xEF\xAF\xBF\xEF\xBB\x8F", "\xEF\xBB\xA6\xEF\xBA\xB7\xEF\xBB\xAD\xEF\xBA\xAD \xEF\xBB\xAA\xEF\xBA\xB8\xEF\xAF\xBF\xEF\xBB\xA4\xEF\xBB\xAB", "\xEF\xBA\x99", "Wi-Fi \xEF\xAF\xBC\xEF\xBA\xAF\xEF\xBA\x8E\xEF\xBA\xB3\xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBB\x8C\xEF\xBB\x93", "\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xAE\x90\xEF\xBA\xA9\xEF\xBB\xAE\xEF\xBA\xA7 \xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBA\xBC\xEF\xBA\x97\xEF\xBA\x8D", "\xEF\xBB\xA6\xEF\xBA\xB7\xEF\xBB\xAD\xEF\xBA\xAD \xEF\xBB\xAE\xEF\xAF\xBE\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAD", "\xEF\xBA\xB5\xEF\xBB\xAE\xEF\xBB\xA3\xEF\xBA\x8E\xEF\xBA\xA7 \xEF\xBB\xAE\xEF\xAF\xBE\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAD", "\xEF\xBB\xA6\xEF\xBA\xB7\xEF\xBB\xAD\xEF\xBA\xAD \xEF\xBA\xAD\xEF\xBA\x8E\xEF\xAE\x90\xEF\xBA\xA9\xEF\xBB\xAE\xEF\xBA\xA7", "\xEF\xBA\xB5\xEF\xBB\xAE\xEF\xBB\xA3\xEF\xBA\x8E\xEF\xBA\xA7 \xEF\xBA\xAD\xEF\xBA\x8E\xEF\xAE\x90\xEF\xBA\xA9\xEF\xBB\xAE\xEF\xBA\xA7", ":\xEF\xAF\xBC\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBA\x91 \xEF\xBA\x96\xEF\xBA\xB3\xEF\xAE\x8A", "\xEF\xBB\xAA\xEF\xBA\x91\xEF\xBA\xAE\xEF\xBA\xBF \xDB\xB2", "\xEF\xBB\xAA\xEF\xBA\x91\xEF\xBA\xAE\xEF\xBA\xBF \xDB\xB3", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\x9F", "BMA423", "\xEF\xBB\xAA\xEF\xBB\xA4\xEF\xAE\x90\xEF\xBA\xA9", "\xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA3 \xDB\xB1 \xEF\xBB\x9E\xEF\xBB\x97\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\xA3", "GPS \xEF\xBB\x95\xEF\xBA\xAE\xEF\xBA\x91", "LoRa \xEF\xBB\x95\xEF\xBA\xAE\xEF\xBA\x91", "AXP2101 \xEF\xAE\x8A\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB7 \xEF\xBA\xAA\xEF\xBA\xA3", "AXP2101 \xEF\xBB\x81\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xA7", "\xEF\xBB\xAA\xEF\xBA\x91\xEF\xBA\xAE\xEF\xBA\xBF", "\xEF\xBA\x96\xEF\xBA\xB3\xEF\xBA\x8D \xEF\xBA\xB5\xEF\xBB\xAE\xEF\xBB\xA3\xEF\xBA\x8E\xEF\xBA\xA7 Wi-Fi", "\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBB\xA8\xEF\xAE\x90 \xEF\xBB\xA6\xEF\xBA\xB7\xEF\xBB\xAD\xEF\xBA\xAD \xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xAF\xBF\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBA\x97 \xEF\xBA\xAD\xEF\xBA\xA9", "\xEF\xBA\x96\xEF\xBA\x91\xEF\xBA\x8E\xEF\xBA\x9B", "!\xEF\xBA\x96\xEF\xAE\x90\xEF\xBA\xAE\xEF\xBA\xA3", "CSI \xEF\xBA\x96\xEF\xAE\x90\xEF\xBA\xAE\xEF\xBA\xA3", "\xEF\xBB\x8A\xEF\xBA\x9F\xEF\xBA\xAE\xEF\xBB\xA3" }, // FA
+  { "\xD7\xA8\xD7\x95\xD7\xA9\xD7\x99\xD7\x90", "\xD7\x9C\xD7\x95\xD7\x98\xD7\x99\xD7\x91", "\xD7\x9C\xD7\x99\xD7\xA2\xD7\xA4", "\xD7\x99\xD7\x95\xD7\x91\xD7\x9B", "\xD7\x9C\xD7\xA2\xD7\xA4\xD7\x95\xD7\x9E", "\xD7\xAA\xD7\x91\xD7\xA9\xD7\x95\xD7\x9E", "\xD7\xA7\xD7\x9C\xD7\x95\xD7\x93 \xD7\x93\xD7\x99\xD7\x9E\xD7\xAA", "\xD7\xA9", "Wi-Fi \xD7\xAA\xD7\x9C\xD7\xA2\xD7\xA4\xD7\x94", "\xD7\x99\xD7\x98\xD7\x9E\xD7\x95\xD7\x98\xD7\x95\xD7\x90 \xD7\xA8\xD7\x95\xD7\x91\xD7\x99\xD7\x97", "\xD7\x9C\xD7\x99\xD7\xA2\xD7\xA4 \xD7\x95\xD7\x99\xD7\x93\xD7\xA8", "\xD7\x99\xD7\x95\xD7\x91\xD7\x9B \xD7\x95\xD7\x99\xD7\x93\xD7\xA8", "\xD7\x9C\xD7\x99\xD7\xA2\xD7\xA4 \xD7\x99\xD7\x98\xD7\x9E\xD7\x95\xD7\x98\xD7\x95\xD7\x90", "\xD7\x99\xD7\x95\xD7\x91\xD7\x9B \xD7\x99\xD7\x98\xD7\x9E\xD7\x95\xD7\x98\xD7\x95\xD7\x90", ":\xD7\x94\xD7\x9E\xD7\x9B\xD7\xA9\xD7\x94 \xD7\xAA\xD7\x95\xD7\x95\xD7\x97\xD7\x9E", "\xD7\xAA\xD7\x95\xD7\xA9\xD7\xA7\xD7\x94 2", "\xD7\xAA\xD7\x95\xD7\xA9\xD7\xA7\xD7\x94 3", "\xD7\xA2\xD7\x92\xD7\x9E", "BMA423", "\xD7\xA8\xD7\x95\xD7\xAA\xD7\xA4\xD7\x9B", "1 \xD7\xA8\xD7\x95\xD7\xA7\xD7\x9E \xD7\xAA\xD7\x95\xD7\x97\xD7\xA4\xD7\x9C \xD7\xA8\xD7\x97\xD7\x91", "GPS \xD7\x9C\xD7\x9E\xD7\xA9\xD7\x97", "LoRa \xD7\x9C\xD7\x9E\xD7\xA9\xD7\x97", "AXP2101 \xD7\xAA\xD7\x9C\xD7\x91\xD7\x92\xD7\x9E", "AXP2101 \xD7\x99\xD7\x95\xD7\x95\xD7\xA7", "\xD7\x94\xD7\xA9\xD7\xA7\xD7\x94", "\xD7\x99\xD7\x95\xD7\x91\xD7\x9B Wi-Fi", "\xD7\xAA\xD7\x95\xD7\xA8\xD7\x93\xD7\x92\xD7\x94\xD7\x91 \xD7\x9C\xD7\xA2\xD7\xA4\xD7\x94", "\xD7\x94\xD7\x97\xD7\x95\xD7\xA0\xD7\x9E", "!\xD7\x94\xD7\xA2\xD7\x95\xD7\xA0\xD7\xAA", "CSI \xD7\xAA\xD7\xA2\xD7\x95\xD7\xA0\xD7\xAA", "\xD7\xA1\xD7\x99\xD7\xA1\xD7\x91" }, // HE
+  { "OK", "Annuler", "OUI", "NON", "ACTIV\xC3\x89", "D\xC3\x89SACTIV\xC3\x89", "TOUJOURS", "s", "Wi-Fi activ\xC3\xA9", "Auto-connexion", "Radio activ\xC3\xA9""e", "Radio coup\xC3\xA9""e", "Auto-conn. OUI", "Auto-conn. NON", "Geste r\xC3\xA9veil:", "2x TAP", "3x TAP", "Tactile", "BMA423", "Bouton", "Min. 1 source requise", "Alim. GPS", "Alim. LoRa", "Limite batt. AXP2101", "Rails LDO AXP2101", "tap", "Wi-Fi d\xC3\xA9sactiv\xC3\xA9", "Activer dans Param\xC3\xA8tres", "CALME", "MOUVEMENT!", "Mouvement CSI", "Base" }, // FR
+  { "OK", "Abbrechen", "EIN", "AUS", "AKTIV", "INAKTIV", "IMMER AN", "s", "Wi-Fi aktiv", "Auto-Verbind.", "Funk EIN", "Funk AUS", "Auto-Verb. EIN", "Auto-Verb. AUS", "Weckgeste:", "2x TIPP", "3x TIPP", "Touch", "BMA423", "Taste", "Mind. 1 Quelle w\xC3\xA4hlen", "GPS-Strom", "LoRa-Strom", "AXP2101 Akkulimit", "AXP2101 LDO-Leit.", "tipp", "Wi-Fi ist aus", "In Einstell. aktivieren", "RUHIG", "BEWEGUNG!", "CSI Bewegung", "Basis" }, // DE
+  { "OK", "Annulla", "ON", "OFF", "ATTIVO", "DISATTIVO", "SEMPRE ON", "s", "Wi-Fi attivo", "Auto-conness.", "Radio ON", "Radio OFF", "Auto-conn. ON", "Auto-conn. OFF", "Gesto risveglio:", "2x TOCCO", "3x TOCCO", "Touch", "BMA423", "Tasto", "Seleziona alm. 1 fonte", "Alim. GPS", "Alim. LoRa", "Limite batt. AXP2101", "Linee LDO AXP2101", "toc", "Wi-Fi disattivo", "Attiva in Impostazioni", "FERMO", "MOVIMENTO!", "Moto CSI", "Base" }, // IT
+  { "OK", "Cancelar", "ON", "OFF", "ACTIVADO", "DESACTIV.", "SIEMPRE", "s", "Wi-Fi activo", "Autoconexi\xC3\xB3n", "Radio ON", "Radio OFF", "Auto-con. ON", "Auto-con. OFF", "Gesto despertar:", "2x TOQUE", "3x TOQUE", "T\xC3\xA1""ctil", "BMA423", "Bot\xC3\xB3n", "Elija m\xC3\xADn. 1 fuente", "Energ\xC3\xAD""a GPS", "Energ\xC3\xAD""a LoRa", "L\xC3\xADmite bat. AXP2101", "L\xC3\xADneas LDO AXP2101", "toq", "Wi-Fi desactivado", "Activar en Ajustes", "QUIETO", "\xC2\xA1MOVIM.!", "Mov. CSI", "Base" }, // ES
+  { "OK", "Anuluj", "W\xC5\x81", "WY\xC5\x81", "W\xC5\x81\xC4\x84""CZONE", "WY\xC5\x81\xC4\x84""CZONE", "ZAWSZE W\xC5\x81", "s", "Wi-Fi w\xC5\x82\xC4\x85""czone", "Auto-\xC5\x82\xC4\x85""czenie", "Radio W\xC5\x81", "Radio WY\xC5\x81", "Auto-po\xC5\x82. W\xC5\x81", "Auto-po\xC5\x82. WY\xC5\x81", "Gest wybudzania:", "2x STUK", "3x STUK", "Dotyk", "BMA423", "Przycisk", "Wybierz min. 1 \xC5\xBAr\xC3\xB3""d\xC5\x82o", "Zasilanie GPS", "Zasilanie LoRa", "Limit bat. AXP2101", "Linie LDO AXP2101", "stuk", "Wi-Fi wy\xC5\x82\xC4\x85""czone", "W\xC5\x82\xC4\x85""cz w Ustawieniach", "SPOK\xC3\x93J", "RUCH!", "Ruch CSI", "Baza" }, // PL
+};
+
+inline bool uiLangUses16pxGlyphs(uint8_t lang) {
+  return (lang == UI_LANG_ZH || lang == UI_LANG_AR || lang == UI_LANG_FA || lang == UI_LANG_HE);
+}
+
+inline const char* uiStr(UiStrId id) {
+  uint8_t l = (settingUiLang < UI_LANG_COUNT) ? settingUiLang : UI_LANG_EN;
+  return UI_STR[l][(uint8_t)id];
+}
 
 // Boot splash and boot vibration durations (milliseconds)
 #define BOOT_VIBRATION_MS 250UL
@@ -2028,23 +2810,7 @@ void updateSpeakerAmpPower() {
   }
 }
 
-// Configure GPS UART pins: active UART when GPS is enabled, high-impedance INPUT when GPS is disabled
-void applyGpsUartState() {
-  if (settingPowerGps) {
-    if (!gpsUartActive) {
-      GPSSerial.begin(currentGpsBaud, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
-      gpsUartActive = true;
-    }
-  } else {
-    if (gpsUartActive) {
-      GPSSerial.end();
-      gpsUartActive = false;
-    }
-    // High-impedance INPUT (no pull-up / no drive) prevents current leakage into powered-off GPS module
-    pinMode(GPS_RX_PIN, INPUT);
-    pinMode(GPS_TX_PIN, INPUT);
-  }
-}
+// GPS UART control (applyGpsUartState) extracted to app_gps.h
 
 // Apply saved charge current (reg 0x62) and active LDO enables (reg 0x90: BLDO1/ALDO4/BLDO2, gated DLDO1)
 void applyAxp2101PowerSettings() {
@@ -2178,6 +2944,9 @@ void stopTouchVibrationNow() {
   touchVibActive = false;
 }
 
+extern bool nasaEpicLoading;
+extern bool nasaEpicFetchPending;
+
 // Start a short non-blocking haptic pulse on screen touch (DRV2605L RTP)
 void triggerTouchVibration() {
   if (!settingTouchVibration || sosActive) return;
@@ -2185,6 +2954,7 @@ void triggerTouchVibration() {
   if (currentScreen == SCREEN_BT_SCAN && (btView == BT_VIEW_SCANNING || btScanPending || btScanRunning)) return;
   if (currentScreen == SCREEN_WEATHER && (weatherView == WEATHER_VIEW_LOADING || weatherFetchPending)) return;
   if (currentScreen == SCREEN_SUN_ACTIVITY && (sunView == SUN_VIEW_LOADING || sunFetchPending)) return;
+  if (currentScreen == SCREEN_NASA_EPIC && (nasaEpicLoading || nasaEpicFetchPending)) return;
   setMotorVibrate(true);
   touchVibActive = true;
   touchVibEndMs  = millis() + TOUCH_VIB_DURATION_MS;
@@ -2222,46 +2992,7 @@ void configureBma423WakeInterrupt() {
   writeRegI2C(Wire, bma423Addr, BMA423_REG_PWR_CONF, 0x01);
 }
 
-// Read 32-bit hardware step counter directly from BMA423 STEP_COUNTER_0..3 (0x1E..0x21)
-uint32_t readBma423HardwareSteps() {
-  if (!bma423Ready) return bma423LastHwSteps;
-  Wire.beginTransmission(bma423Addr);
-  Wire.write(BMA423_REG_STEP_COUNTER_0);
-  if (Wire.endTransmission(false) != 0) return bma423LastHwSteps;
-  if (Wire.requestFrom(bma423Addr, (uint8_t)4) != 4) return bma423LastHwSteps;
-  uint32_t b0 = Wire.read();
-  uint32_t b1 = Wire.read();
-  uint32_t b2 = Wire.read();
-  uint32_t b3 = Wire.read();
-  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-}
-
-// Synchronize global stepCount from BMA423 built-in hardware pedometer
-void syncBma423HardwareSteps() {
-  if (!bma423Ready || !bma423HwPedometerReady) return;
-  uint32_t rawHwSteps = readBma423HardwareSteps();
-  if (rawHwSteps < bma423HwStepZeroOffset) {
-    bma423HwStepZeroOffset = 0;
-  }
-  bma423LastHwSteps = rawHwSteps - bma423HwStepZeroOffset;
-  stepCount = stepCountBase + bma423LastHwSteps;
-}
-
-// Reset BMA423 built-in hardware step counter and persisted base offset
-void resetBma423HardwareSteps() {
-  stepCount = 0;
-  stepCountBase = 0;
-  bma423LastHwSteps = 0;
-  bma423HwStepZeroOffset = 0;
-#if HAS_SENSORLIB_BMA423
-  if (bma423Ready && bma423HwPedometerReady) {
-    bma423Sensor.resetPedometer();
-  }
-#endif
-  if (bma423Ready && bma423HwPedometerReady) {
-    bma423HwStepZeroOffset = readBma423HardwareSteps();
-  }
-}
+// BMA423 hardware step counter helpers extracted to app_step_counter.h
 
 // Initialize and configure BMA423 accelerometer and built-in hardware step counter
 void initBMA423() {
@@ -2354,89 +3085,7 @@ void recordAccelSample(float ax, float ay, float az) {
   }
 }
 
-// Background BMA423 step counter (hardware pedometer when active, low-power fallback otherwise)
-void updateStepCounter() {
-  if (!bma423Ready || currentScreen == SCREEN_ACCEL_SPEC) return;
-
-  uint32_t now = millis();
-
-  // When BMA423 built-in hardware pedometer is active, sync steps at 1 Hz without 50 Hz CPU polling
-  if (bma423HwPedometerReady) {
-    if (now - lastHwStepSyncMs >= 1000UL) {
-      lastHwStepSyncMs = now;
-      syncBma423HardwareSteps();
-      if (now - lastStepSaveMs >= STEP_SAVE_INTERVAL_MS) {
-        saveStepCountToFlash(false);
-      }
-    }
-    // Only poll raw XYZ registers at high rate when Accel/Inclinometer screens require live vectors
-    bool needLiveXyz = (currentScreen == SCREEN_ACCEL || currentScreen == SCREEN_INCLINOMETER);
-    uint32_t xyzPollPeriod = needLiveXyz ? 25UL : 1000UL;
-    if (now - lastStepPollMs < xyzPollPeriod) return;
-    lastStepPollMs = now;
-  } else {
-    if (now - lastStepPollMs < 20UL) return;
-    lastStepPollMs = now;
-  }
-
-  Wire.beginTransmission(bma423Addr);
-  Wire.write(0x12);
-  if (Wire.endTransmission(false) != 0) return;
-  if (Wire.requestFrom(bma423Addr, (uint8_t)6) != 6) return;
-
-  uint8_t xl = Wire.read();
-  uint8_t xh = Wire.read();
-  uint8_t yl = Wire.read();
-  uint8_t yh = Wire.read();
-  uint8_t zl = Wire.read();
-  uint8_t zh = Wire.read();
-
-  int16_t rawX = (int16_t)(((uint16_t)xh << 8) | xl) >> 4;
-  int16_t rawY = (int16_t)(((uint16_t)yh << 8) | yl) >> 4;
-  int16_t rawZ = (int16_t)(((uint16_t)zh << 8) | zl) >> 4;
-
-  float gx = (float)rawX / 512.0f;
-  float gy = (float)rawY / 512.0f;
-  float gz = (float)rawZ / 512.0f;
-
-  // Convert acceleration to m/s^2 and record history for Accel. sensor screen
-  currentAccelX = gx * GRAVITY_MPS2;
-  currentAccelY = gy * GRAVITY_MPS2;
-  currentAccelZ = gz * GRAVITY_MPS2;
-  uint32_t accelSamplePeriod = (currentScreen == SCREEN_ACCEL) ? 200UL : 1000UL;
-  if (now - lastAccelSampleMs >= accelSamplePeriod) {
-    lastAccelSampleMs = now;
-    recordAccelSample(currentAccelX, currentAccelY, currentAccelZ);
-  }
-
-  // Smooth gravity vector and compute tilt angles for Inclinometer (X and Y swapped, X inverted)
-  inclFiltGx = inclFiltGx * 0.78f + gx * 0.22f;
-  inclFiltGy = inclFiltGy * 0.78f + gy * 0.22f;
-  inclFiltGz = inclFiltGz * 0.78f + gz * 0.22f;
-  inclAngleX = -atan2f(inclFiltGy, sqrtf(inclFiltGx * inclFiltGx + inclFiltGz * inclFiltGz)) * RAD_TO_DEG;
-  inclAngleY = atan2f(inclFiltGx, sqrtf(inclFiltGy * inclFiltGy + inclFiltGz * inclFiltGz)) * RAD_TO_DEG;
-
-  if (!bma423HwPedometerReady) {
-    float mag = sqrtf(gx * gx + gy * gy + gz * gz);
-
-    stepBaselineMag = stepBaselineMag * 0.96f + mag * 0.04f;
-    stepFilteredMag = stepFilteredMag * 0.65f + mag * 0.35f;
-    float dynAcc = stepFilteredMag - stepBaselineMag;
-
-    if (!stepPeakActive && dynAcc > 0.18f && (now - lastStepDetectMs >= 280UL)) {
-      stepCount++;
-      stepPeakActive = true;
-      lastStepDetectMs = now;
-    } else if (stepPeakActive && dynAcc < 0.06f) {
-      stepPeakActive = false;
-    }
-
-    // Automatically save step count to Flash every 10 minutes
-    if (now - lastStepSaveMs >= STEP_SAVE_INTERVAL_MS) {
-      saveStepCountToFlash(false);
-    }
-  }
-}
+// Step counter update (updateStepCounter) extracted to app_step_counter.h
 
 // Read battery charge percentage from AXP2101 built-in Fuel Gauge
 uint8_t readBatteryPercent() {
@@ -2484,9 +3133,32 @@ void readAxp2101PowerInfo(Axp2101PowerInfo &info) {
   if (tDie < -40.0f || tDie > 125.0f) tDie = 0.0f;
   info.dieTempC = tDie;
 
-  info.dcdcMask = readRegI2C(Wire, AXP2101_ADDR, 0x80);
-  info.ldoMask0 = readRegI2C(Wire, AXP2101_ADDR, 0x90);
-  info.ldoMask1 = readRegI2C(Wire, AXP2101_ADDR, 0x91);
+  info.dcdcMask    = readRegI2C(Wire, AXP2101_ADDR, 0x80);
+  info.ldoMask0    = readRegI2C(Wire, AXP2101_ADDR, 0x90);
+  info.ldoMask1    = readRegI2C(Wire, AXP2101_ADDR, 0x91);
+  info.reg15Vindpm = readRegI2C(Wire, AXP2101_ADDR, 0x15);
+  info.reg16IinLim = readRegI2C(Wire, AXP2101_ADDR, 0x16);
+  info.reg62IccChg = readRegI2C(Wire, AXP2101_ADDR, 0x62);
+}
+
+// Decode AXP2101 reg 0x15 (Input voltage limit control / VINDPM) in mV: 3880 + (bits[3:0] * 80)
+uint16_t decodeAxp2101VindpmMv(uint8_t reg15) {
+  return (uint16_t)(3880U + (uint16_t)(reg15 & 0x0F) * 80U);
+}
+
+// Decode AXP2101 reg 0x16 (Input current limit control / IINLIM) in mA (-1 = reserved)
+int16_t decodeAxp2101IinLimMa(uint8_t reg16) {
+  static const int16_t TABLE[8] = {100, 500, 900, 1000, 1500, 2000, -1, -1};
+  return TABLE[reg16 & 0x07];
+}
+
+// Decode AXP2101 reg 0x62 (Charge current limit / ICC_CHG_SET) in mA (-1 = reserved)
+int16_t decodeAxp2101ChgCurrentMa(uint8_t reg62) {
+  static const int16_t TABLE[17] = {
+    0, -1, -1, -1, 100, 125, 150, 175, 200, 300, 400, 500, 600, 700, 800, 900, 1000
+  };
+  uint8_t code = (uint8_t)(reg62 & 0x1F);
+  return (code < 17) ? TABLE[code] : -1;
 }
 
 // Read AXP2101 PMU internal die temperature in deg C (14-bit ADC reg 0x3C/0x3D)
@@ -2652,162 +3324,7 @@ bool getTouchPoint(int16_t &tx, int16_t &ty) {
   return true;
 }
 
-// Configure hardware PWM (LEDC) for stable IR carrier (33, 36, or 38 kHz) on GPIO2
-// Called strictly AFTER tft.init() so it does not hijack the shared LEDC clock from Light_PWM
-void initIrLedc(uint8_t freqKhz) {
-  if (freqKhz < 30 || freqKhz > 60) freqKhz = 38;
-  if (irLedcInitialized) {
-    if (irLedcFreqKhz != freqKhz) {
-      ledc_set_freq(IR_LEDC_MODE, IR_LEDC_TIMER, (uint32_t)freqKhz * 1000UL);
-      irLedcFreqKhz = freqKhz;
-    }
-    return;
-  }
-
-  ledc_timer_config_t timerCfg = {};
-  timerCfg.speed_mode      = IR_LEDC_MODE;
-  timerCfg.duty_resolution = IR_LEDC_DUTY_RES;
-  timerCfg.timer_num       = IR_LEDC_TIMER;
-  timerCfg.freq_hz         = (uint32_t)freqKhz * 1000UL;
-  // Prefer APB_CLK (80 MHz), compatible with Light_PWM (12 kHz) on ESP32-S3;
-  // if core already locked a different shared LEDC clock, fall back cleanly to LEDC_AUTO_CLK
-  timerCfg.clk_cfg         = LEDC_USE_APB_CLK;
-  if (ledc_timer_config(&timerCfg) != ESP_OK) {
-    timerCfg.clk_cfg       = LEDC_AUTO_CLK;
-    ledc_timer_config(&timerCfg);
-  }
-
-  ledc_channel_config_t chanCfg = {};
-  chanCfg.gpio_num   = IR_SEND_PIN;
-  chanCfg.speed_mode = IR_LEDC_MODE;
-  chanCfg.channel    = IR_LEDC_CHANNEL;
-  chanCfg.intr_type  = LEDC_INTR_DISABLE;
-  chanCfg.timer_sel  = IR_LEDC_TIMER;
-  chanCfg.duty       = 0;
-  chanCfg.hpoint     = 0;
-  ledc_channel_config(&chanCfg);
-
-  irLedcInitialized = true;
-  irLedcFreqKhz     = freqKhz;
-}
-
-// Generate IR burst using hardware PWM (33% duty cycle, exact duration via esp_timer_get_time)
-void sendIrMark(uint32_t durationUs) {
-  ledc_set_duty(IR_LEDC_MODE, IR_LEDC_CHANNEL, 85);
-  ledc_update_duty(IR_LEDC_MODE, IR_LEDC_CHANNEL);
-  int64_t endTime = esp_timer_get_time() + (int64_t)durationUs;
-  while (esp_timer_get_time() < endTime) {
-  }
-  ledc_set_duty(IR_LEDC_MODE, IR_LEDC_CHANNEL, 0);
-  ledc_update_duty(IR_LEDC_MODE, IR_LEDC_CHANNEL);
-}
-
-// Space (IR LED off) for the specified duration in microseconds
-void sendIrSpace(uint32_t durationUs) {
-  ledc_set_duty(IR_LEDC_MODE, IR_LEDC_CHANNEL, 0);
-  ledc_update_duty(IR_LEDC_MODE, IR_LEDC_CHANNEL);
-  int64_t endTime = esp_timer_get_time() + (int64_t)durationUs;
-  while (esp_timer_get_time() < endTime) {
-  }
-}
-
-// IR LED test: 5 crisp flashes (150 ms on / 150 ms off) visible on a phone camera
-void testIrLedBlink() {
-  initIrLedc(irCarrierKhz);
-  for (uint8_t i = 0; i < 5; i++) {
-    ledc_set_duty(IR_LEDC_MODE, IR_LEDC_CHANNEL, 128);
-    ledc_update_duty(IR_LEDC_MODE, IR_LEDC_CHANNEL);
-    delay(150);
-    ledc_set_duty(IR_LEDC_MODE, IR_LEDC_CHANNEL, 0);
-    ledc_update_duty(IR_LEDC_MODE, IR_LEDC_CHANNEL);
-    delay(150);
-  }
-}
-
-// Send 32-bit hex code via NEC protocol over IR LED
-void sendIrNecCode(uint32_t code) {
-  initIrLedc(irCarrierKhz);
-  sendIrMark(9000UL);
-  sendIrSpace(4500UL);
-
-  for (int8_t bitIdx = 31; bitIdx >= 0; bitIdx--) {
-    sendIrMark(562UL);
-    if ((code >> bitIdx) & 1UL) {
-      sendIrSpace(1687UL);
-    } else {
-      sendIrSpace(562UL);
-    }
-  }
-
-  sendIrMark(562UL);
-  sendIrSpace(40000UL);
-}
-
-// Send code via RC-5 protocol (Manchester encoding, 14-bit, 889 us half-bit)
-void sendIrRc5Code(uint32_t code) {
-  initIrLedc(irCarrierKhz);
-  uint16_t frame;
-  if (code > 0x7FFUL) {
-    frame = (uint16_t)(code & 0x3FFFUL);
-  } else {
-    frame = (uint16_t)(0x3000U | (irToggleBit ? 0x0800U : 0x0000U) | (code & 0x07FFU));
-  }
-  irToggleBit = !irToggleBit;
-
-  for (int8_t bitIdx = 13; bitIdx >= 0; bitIdx--) {
-    if ((frame >> bitIdx) & 1U) {
-      sendIrSpace(889UL);
-      sendIrMark(889UL);
-    } else {
-      sendIrMark(889UL);
-      sendIrSpace(889UL);
-    }
-  }
-  sendIrSpace(25000UL);
-}
-
-// Send code via RC-6 protocol (Mode 0, 444 us base unit)
-void sendIrRc6Code(uint32_t code) {
-  initIrLedc(irCarrierKhz);
-  sendIrMark(2666UL);
-  sendIrSpace(889UL);
-
-  sendIrMark(444UL);
-  sendIrSpace(444UL);
-
-  for (uint8_t m = 0; m < 3; m++) {
-    sendIrSpace(444UL);
-    sendIrMark(444UL);
-  }
-
-  if (irToggleBit) {
-    sendIrMark(889UL);
-    sendIrSpace(889UL);
-  } else {
-    sendIrSpace(889UL);
-    sendIrMark(889UL);
-  }
-  irToggleBit = !irToggleBit;
-
-  int8_t totalBits = 16;
-  if (code > 0xFFFFFUL) {
-    totalBits = 32;
-  } else if (code > 0xFFFFUL) {
-    totalBits = 20;
-  }
-
-  for (int8_t bitIdx = (int8_t)(totalBits - 1); bitIdx >= 0; bitIdx--) {
-    if ((code >> bitIdx) & 1UL) {
-      sendIrMark(444UL);
-      sendIrSpace(444UL);
-    } else {
-      sendIrSpace(444UL);
-      sendIrMark(444UL);
-    }
-  }
-
-  sendIrSpace(2666UL);
-}
+// IR LEDC & NEC/RC5/RC6 transmit helpers extracted to app_ir.h
 
 // ============================================================================
 // 6. GEOMETRY RENDERING: ROUNDED HEXAGONS AND VECTOR ICONS
@@ -3353,6 +3870,111 @@ void drawMenuPage5IconSymbol(int8_t index, int16_t cx, int16_t cy) {
       canvas.drawFastHLine(cx - 5, cy + 12, 5, COLOR_SUBTEXT);
       break;
     }
+    case 6: { // Note chart: beamed musical eighth note symbol
+      // Two note heads
+      canvas.fillCircle(cx - 6, cy + 7, 4, COLOR_ACCENT);
+      canvas.fillCircle(cx + 6, cy + 5, 4, COLOR_WARN);
+      // Stems
+      canvas.drawFastVLine(cx - 2, cy - 8, 15, COLOR_TEXT);
+      canvas.drawFastVLine(cx - 3, cy - 8, 15, COLOR_TEXT);
+      canvas.drawFastVLine(cx + 10, cy - 10, 15, COLOR_TEXT);
+      canvas.drawFastVLine(cx + 9, cy - 10, 15, COLOR_TEXT);
+      // Slanted beam connecting stems
+      canvas.drawLine(cx - 3, cy - 8, cx + 10, cy - 10, COLOR_ACCENT);
+      canvas.drawLine(cx - 3, cy - 7, cx + 10, cy - 9, COLOR_ACCENT);
+      canvas.drawLine(cx - 3, cy - 6, cx + 10, cy - 8, COLOR_ACCENT);
+      // Mini staff lines behind note
+      canvas.drawFastHLine(cx - 12, cy - 1, 7, COLOR_SUBTEXT);
+      canvas.drawFastHLine(cx - 12, cy + 2, 5, COLOR_SUBTEXT);
+      break;
+    }
+    case 7: { // PCB trace width: routed copper trace with gold via pads and caliper arrows
+      // Green PCB substrate outline
+      canvas.drawRoundRect(cx - 13, cy - 10, 26, 20, 3, COLOR_GREEN);
+      // Routed copper trace (horizontal -> 45 deg -> horizontal)
+      canvas.fillRect(cx - 9, cy + 3, 7, 3, COLOR_WARN);
+      canvas.drawLine(cx - 2, cy + 4, cx + 3, cy - 4, COLOR_WARN);
+      canvas.drawLine(cx - 1, cy + 4, cx + 4, cy - 4, COLOR_WARN);
+      canvas.drawLine(cx - 2, cy + 5, cx + 3, cy - 3, COLOR_WARN);
+      canvas.fillRect(cx + 3, cy - 5, 6, 3, COLOR_WARN);
+      // Via pads with drill holes
+      canvas.fillCircle(cx - 9, cy + 4, 3, COLOR_ACCENT);
+      canvas.fillCircle(cx - 9, cy + 4, 1, COLOR_BG);
+      canvas.fillCircle(cx + 9, cy - 4, 3, COLOR_ACCENT);
+      canvas.fillCircle(cx + 9, cy - 4, 1, COLOR_BG);
+      // Width caliper arrows top-left
+      canvas.drawFastVLine(cx - 6, cy - 7, 6, COLOR_TEXT);
+      canvas.drawFastHLine(cx - 9, cy - 7, 7, COLOR_TEXT);
+      canvas.drawFastHLine(cx - 9, cy - 2, 7, COLOR_TEXT);
+      break;
+    }
+    case 8: { // Wi-Fi SDR: 2.4 GHz RF spectrum peaks + waterfall bars + antenna mast
+      // Antenna mast left
+      canvas.drawFastVLine(cx - 9, cy - 9, 19, COLOR_TEXT);
+      canvas.drawLine(cx - 12, cy - 6, cx - 9, cy - 10, COLOR_ACCENT);
+      canvas.drawLine(cx - 6, cy - 6, cx - 9, cy - 10, COLOR_ACCENT);
+      canvas.fillCircle(cx - 9, cy - 10, 1, COLOR_RED);
+      // Spectrum peaks
+      canvas.drawLine(cx - 4, cy + 1, cx - 1, cy - 6, COLOR_ACCENT);
+      canvas.drawLine(cx - 1, cy - 6, cx + 2, cy + 1, COLOR_ACCENT);
+      canvas.drawLine(cx + 2, cy + 1, cx + 5, cy - 9, COLOR_WARN);
+      canvas.drawLine(cx + 5, cy - 9, cx + 8, cy + 1, COLOR_WARN);
+      canvas.drawLine(cx + 8, cy + 1, cx + 11, cy - 4, COLOR_GREEN);
+      // Mini waterfall rows below
+      canvas.fillRect(cx - 4, cy + 4, 16, 2, COLOR_ACCENT);
+      canvas.fillRect(cx - 4, cy + 7, 16, 2, COLOR_GREEN);
+      canvas.fillRect(cx + 3, cy + 4, 5, 5, COLOR_RED);
+      break;
+    }
+  }
+}
+
+// Draw minimalist vector icons inside rounded hexagons for main menu page 6 (Wi-Fi CSI)
+void drawMenuPage6IconSymbol(int8_t index, int16_t cx, int16_t cy) {
+  switch (index) {
+    case 0: { // Wi-Fi CSI: wireless multipath arcs + motion sensing waveform & figure
+      // Left emitter dot + 2 CSI radio wave arcs
+      canvas.fillCircle(cx - 10, cy + 2, 2, COLOR_ACCENT);
+      canvas.drawArc(cx - 10, cy + 2, 6, 5, 315, 45, COLOR_ACCENT);
+      canvas.drawArc(cx - 10, cy + 2, 11, 10, 315, 45, COLOR_GREEN);
+      // Right moving silhouette (head + body + stride)
+      canvas.fillCircle(cx + 7, cy - 7, 2, COLOR_WARN);
+      canvas.drawLine(cx + 7, cy - 4, cx + 6, cy + 3, COLOR_TEXT);
+      canvas.drawLine(cx + 7, cy - 2, cx + 11, cy + 1, COLOR_TEXT);
+      canvas.drawLine(cx + 7, cy - 2, cx + 3, cy + 1, COLOR_TEXT);
+      canvas.drawLine(cx + 6, cy + 3, cx + 10, cy + 9, COLOR_WARN);
+      canvas.drawLine(cx + 6, cy + 3, cx + 3, cy + 9, COLOR_WARN);
+      // Baseline CSI pulse strip at bottom
+      canvas.drawLine(cx - 11, cy + 10, cx - 5, cy + 10, COLOR_SUBTEXT);
+      canvas.drawLine(cx - 5, cy + 10, cx - 3, cy + 6, COLOR_RED);
+      canvas.drawLine(cx - 3, cy + 6, cx - 1, cy + 12, COLOR_RED);
+      canvas.drawLine(cx - 1, cy + 12, cx + 1, cy + 10, COLOR_SUBTEXT);
+      break;
+    }
+    case 1: { // Wi-Fi AP: hotspot antenna mast + symmetric broadcast arcs + node base
+      canvas.drawLine(cx, cy - 3, cx, cy + 10, COLOR_TEXT);
+      canvas.drawLine(cx - 6, cy + 10, cx + 6, cy + 10, COLOR_ACCENT);
+      canvas.fillCircle(cx, cy - 4, 2, COLOR_GREEN);
+      canvas.drawArc(cx, cy - 4, 6, 5, 135, 225, COLOR_ACCENT);
+      canvas.drawArc(cx, cy - 4, 11, 10, 140, 220, COLOR_GREEN);
+      canvas.drawArc(cx, cy - 4, 6, 5, 315, 45, COLOR_ACCENT);
+      canvas.drawArc(cx, cy - 4, 11, 10, 320, 40, COLOR_GREEN);
+      break;
+    }
+    case 2: { // NASA EPIC photo: full-disk Earth in space + atmospheric limb + DSCOVR glint
+      canvas.fillCircle(cx, cy + 1, 10, 0x02B5);
+      canvas.drawCircle(cx, cy + 1, 11, COLOR_ACCENT);
+      // Continents & cloud swirls
+      canvas.fillCircle(cx - 3, cy - 2, 3, COLOR_GREEN);
+      canvas.fillCircle(cx + 3, cy + 2, 3, COLOR_GREEN);
+      canvas.fillCircle(cx - 1, cy + 5, 2, COLOR_GREEN);
+      canvas.drawLine(cx - 6, cy + 1, cx + 2, cy - 1, COLOR_TEXT);
+      canvas.drawLine(cx - 2, cy - 5, cx + 5, cy - 4, COLOR_TEXT);
+      // DSCOVR satellite glint at top-right
+      canvas.fillCircle(cx + 11, cy - 10, 2, COLOR_WARN);
+      canvas.drawLine(cx + 8, cy - 10, cx + 14, cy - 10, COLOR_WARN);
+      break;
+    }
   }
 }
 
@@ -3453,39 +4075,7 @@ void drawTopRightGearIcon(bool active) {
   canvas.fillCircle(cx, cy, 3, COLOR_HEX_FILL);
 }
 
-// Letter F icon in top-right corner to cycle 5 calculator pages
-void drawTopRightFuncIcon(bool active) {
-  uint16_t borderCol = COLOR_ACCENT;
-  uint16_t textCol   = COLOR_TEXT;
-  const char* label  = "F";
-  if (active) {
-    if (calcPage == 1) {
-      borderCol = COLOR_WARN;
-      textCol   = COLOR_WARN;
-      label     = "F2";
-    } else if (calcPage == 2) {
-      borderCol = COLOR_GREEN;
-      textCol   = COLOR_GREEN;
-      label     = "F3";
-    } else if (calcPage == 3) {
-      borderCol = 0xF81F;
-      textCol   = 0xF81F;
-      label     = "F4";
-    } else {
-      borderCol = 0xFD20;
-      textCol   = 0xFD20;
-      label     = "F5";
-    }
-  }
-
-  canvas.fillRoundRect(204, 2, 32, 24, 6, COLOR_HEX_FILL);
-  canvas.drawRoundRect(204, 2, 32, 24, 6, borderCol);
-
-  canvas.setTextDatum(middle_center);
-  canvas.setFont(&fonts::Font2);
-  canvas.setTextColor(textCol, COLOR_HEX_FILL);
-  canvas.drawString(label, 220, 14);
-}
+// drawTopRightFuncIcon() extracted to app_calc.h
 
 // Letter S icon in top-right corner of Earth screen to toggle satellite orbits
 void drawTopRightSatIcon(bool active) {
@@ -3501,36 +4091,7 @@ void drawTopRightSatIcon(bool active) {
   canvas.drawString("S", 220, 14);
 }
 
-// Digit 0 icon in top-right corner to reset step counter
-void drawTopRightZeroIcon() {
-  canvas.fillRoundRect(204, 2, 32, 24, 6, COLOR_HEX_FILL);
-  canvas.drawRoundRect(204, 2, 32, 24, 6, COLOR_WARN);
-
-  canvas.setTextDatum(middle_center);
-  canvas.setFont(&fonts::Font2);
-  canvas.setTextColor(COLOR_WARN, COLOR_HEX_FILL);
-  canvas.drawString("0", 220, 14);
-}
-
-// 3-page toggle button in top-right corner of GPS screen (1/3, 2/3, 3/3)
-void drawTopRightGpsPageIcon() {
-  uint16_t col = COLOR_ACCENT;
-  const char* lbl = "1/3";
-  if (gpsPage == 1) {
-    col = COLOR_GREEN;
-    lbl = "2/3";
-  } else if (gpsPage == 2) {
-    col = COLOR_WARN;
-    lbl = "3/3";
-  }
-
-  canvas.fillRoundRect(204, 2, 32, 24, 6, COLOR_HEX_FILL);
-  canvas.drawRoundRect(204, 2, 32, 24, 6, col);
-  canvas.setTextDatum(middle_center);
-  canvas.setFont(&fonts::Font0);
-  canvas.setTextColor(col, COLOR_HEX_FILL);
-  canvas.drawString(lbl, 220, 14);
-}
+// drawTopRightZeroIcon (app_step_counter.h) & drawTopRightGpsPageIcon (app_gps.h) extracted
 
 // Get center coordinates of a hexagon in the 3x3 grid by index (0..8)
 void getHexGridCenter(int8_t index, int16_t &cx, int16_t &cy) {
@@ -3563,46 +4124,48 @@ void drawMenuLabel(const char* text, int16_t cx, int16_t y, uint16_t textColor) 
     }
   }
 
-  if (bestSp != NULL) {
+  if (settingUiLang == UI_LANG_ZH || settingUiLang == UI_LANG_AR) {
+    drawUiText(text, cx, y - 2, textColor, COLOR_BG, 1, 1, 0);
+  } else if (bestSp != NULL) {
     char line1[24];
     uint8_t len1 = (uint8_t)(bestSp - text);
     if (len1 >= sizeof(line1)) len1 = (uint8_t)(sizeof(line1) - 1);
     memcpy(line1, text, len1);
     line1[len1] = '\0';
 
-    canvas.drawString(line1, cx, y - 1);
-    canvas.drawString(bestSp + 1, cx, y + 7);
+    if (settingUiLang == UI_LANG_RU) {
+      drawUiText(line1, cx, y - 1, textColor, COLOR_BG, 1, 1, 0);
+      drawUiText(bestSp + 1, cx, y + 7, textColor, COLOR_BG, 1, 1, 0);
+    } else {
+      canvas.drawString(line1, cx, y - 1);
+      canvas.drawString(bestSp + 1, cx, y + 7);
+    }
   } else {
-    canvas.drawString(text, cx, y + 1);
+    if (settingUiLang == UI_LANG_RU) {
+      drawUiText(text, cx, y + 1, textColor, COLOR_BG, 1, 1, 0);
+    } else {
+      canvas.drawString(text, cx, y + 1);
+    }
   }
 }
 
-// Draw main menu (5 pages of rounded hexagons with page navigation arrows)
+// Draw main menu (6 pages of rounded hexagons with page navigation arrows)
 void drawMainMenuScreen() {
   canvas.fillScreen(COLOR_BG);
   drawTopStatusBar();
   drawTopLeftArrowIcon();  // Left arrow for switching main menu pages
   drawTopRightArrowIcon(); // Right arrow for switching main menu pages
 
+  uint8_t curLang = (settingUiLang < UI_LANG_COUNT) ? settingUiLang : UI_LANG_EN;
+  uint8_t pageIdx = (mainMenuPage < 6) ? (uint8_t)mainMenuPage : 5;
   for (int8_t i = 0; i < 9; i++) {
-    const char* labelText = MENU_LABELS[i];
-    if (mainMenuPage == 0) {
-      labelText = MENU_LABELS[i];
-    } else if (mainMenuPage == 1) {
-      labelText = MENU_LABELS_PAGE2[i];
-    } else if (mainMenuPage == 2) {
-      labelText = MENU_LABELS_PAGE3[i];
-    } else if (mainMenuPage == 3) {
-      labelText = MENU_LABELS_PAGE4[i];
-    } else {
-      labelText = MENU_LABELS_PAGE5[i];
-    }
+    const char* labelText = UI_MENU_LABELS[curLang][pageIdx][i];
     if (labelText[0] == '\0') continue;
 
     int16_t cx, cy;
     getHexGridCenter(i, cx, cy);
 
-    // Items on pages 1..4 (0..8) and Bluetooth/reference tools on page 5 (#0..#5) are active
+    // Items on pages 1..4 (0..8), page 5 (#0..#8), and page 6 (#0 Wi-Fi CSI) are active
     bool isImplemented = (mainMenuPage <= 3);
     if (mainMenuPage == 4 && i == 0) isImplemented = true;
     if (mainMenuPage == 4 && i == 1) isImplemented = true;
@@ -3610,6 +4173,10 @@ void drawMainMenuScreen() {
     if (mainMenuPage == 4 && i == 3) isImplemented = true;
     if (mainMenuPage == 4 && i == 4) isImplemented = true;
     if (mainMenuPage == 4 && i == 5) isImplemented = true;
+    if (mainMenuPage == 4 && i == 6) isImplemented = true;
+    if (mainMenuPage == 4 && i == 7) isImplemented = true;
+    if (mainMenuPage == 4 && i == 8) isImplemented = true;
+    if (mainMenuPage == 5 && (i == 0 || i == 1 || i == 2)) isImplemented = true;
     uint16_t fillCol   = isImplemented ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL;
     uint16_t borderCol = isImplemented ? COLOR_ACCENT     : COLOR_HEX_BORDER;
 
@@ -3623,1072 +4190,43 @@ void drawMainMenuScreen() {
       drawMenuPage3IconSymbol(i, cx, cy - 4);
     } else if (mainMenuPage == 3) {
       drawMenuPage4IconSymbol(i, cx, cy - 4);
-    } else {
+    } else if (mainMenuPage == 4) {
       drawMenuPage5IconSymbol(i, cx, cy - 4);
+    } else {
+      drawMenuPage6IconSymbol(i, cx, cy - 4);
     }
 
     drawMenuLabel(labelText, cx, cy + 22, isImplemented ? COLOR_TEXT : COLOR_SUBTEXT);
   }
 }
 
-// Compute weekday for a given date (Sakamoto algorithm, 0 = Mon .. 6 = Sun)
-uint8_t getCalendarWeekday(uint8_t day, uint8_t month, uint16_t year) {
-  static const uint8_t t[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
-  uint16_t y = year;
-  if (month < 3) {
-    y = (uint16_t)(y - 1);
-  }
-  uint8_t dowSun0 = (uint8_t)((y + y / 4 - y / 100 + y / 400 + t[month - 1] + day) % 7);
-  return (uint8_t)((dowSun0 + 6) % 7);
-}
-
-// Draw Calendar screen (SCREEN_CALENDAR) with year and month triangle buttons
-void drawCalendarScreen() {
-  canvas.fillScreen(COLOR_BG);
-  drawTopStatusBar();
-  drawTopLeftCloseIcon(); // Top-left X button to exit to main menu
-
-  // 1. Year selector row with left/right triangles
-  canvas.fillRoundRect(12, 35, 44, 22, 5, COLOR_HEX_FILL);
-  canvas.drawRoundRect(12, 35, 44, 22, 5, COLOR_ACCENT);
-  canvas.fillTriangle(26, 46, 40, 40, 40, 52, COLOR_ACCENT);
-
-  canvas.fillRoundRect(184, 35, 44, 22, 5, COLOR_HEX_FILL);
-  canvas.drawRoundRect(184, 35, 44, 22, 5, COLOR_ACCENT);
-  canvas.fillTriangle(214, 46, 200, 40, 200, 52, COLOR_ACCENT);
-
-  char yearBuf[8];
-  snprintf(yearBuf, sizeof(yearBuf), "%04u", (uint16_t)calYear);
-  canvas.setTextDatum(middle_center);
-  canvas.setFont(&fonts::Font2);
-  canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-  canvas.drawString(yearBuf, 120, 46);
-
-  // 2. Month selector row with left/right triangles
-  canvas.fillRoundRect(12, 60, 44, 22, 5, COLOR_HEX_FILL);
-  canvas.drawRoundRect(12, 60, 44, 22, 5, COLOR_ACCENT);
-  canvas.fillTriangle(26, 71, 40, 65, 40, 77, COLOR_ACCENT);
-
-  canvas.fillRoundRect(184, 60, 44, 22, 5, COLOR_HEX_FILL);
-  canvas.drawRoundRect(184, 60, 44, 22, 5, COLOR_ACCENT);
-  canvas.fillTriangle(214, 71, 200, 65, 200, 77, COLOR_ACCENT);
-
-  uint8_t mIdx = (calMonth >= 1 && calMonth <= 12) ? (uint8_t)(calMonth - 1) : 0;
-  canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-  canvas.drawString(CAL_MONTH_NAMES[mIdx], 120, 71);
-
-  // 3. Weekday headers (Mo .. Su) and separator line
-  canvas.setFont(&fonts::Font0);
-  for (int8_t c = 0; c < 7; c++) {
-    int16_t cx = (int16_t)(19 + c * 34);
-    uint16_t hdrCol = (c >= 5) ? COLOR_RED : COLOR_SUBTEXT;
-    canvas.setTextColor(hdrCol, COLOR_BG);
-    canvas.drawString(CAL_WEEKDAYS[c], cx, 92);
-  }
-  canvas.drawLine(6, 100, 234, 100, COLOR_HEX_BORDER);
-
-  // 4. Day grid (weekends highlighted in red, current date outlined)
-  uint8_t firstCol = getCalendarWeekday(1, calMonth, calYear);
-  uint8_t totalDays = getDaysInMonth(calMonth, calYear);
-  canvas.setFont(&fonts::Font2);
-
-  char dayBuf[4];
-  for (uint8_t d = 1; d <= totalDays; d++) {
-    uint8_t cellIdx = (uint8_t)(firstCol + d - 1);
-    int8_t row = (int8_t)(cellIdx / 7);
-    int8_t col = (int8_t)(cellIdx % 7);
-
-    int16_t cx = (int16_t)(19 + col * 34);
-    int16_t cy = (int16_t)(113 + row * 22);
-
-    bool isToday = (calYear == rtcTime.year) &&
-                   (calMonth == rtcTime.month) &&
-                   (d == rtcTime.day);
-
-    snprintf(dayBuf, sizeof(dayBuf), "%u", (uint16_t)d);
-
-    if (isToday) {
-      canvas.fillRoundRect(cx - 14, cy - 10, 28, 20, 4, COLOR_HEX_ACTIVE);
-      canvas.drawRoundRect(cx - 14, cy - 10, 28, 20, 4, COLOR_ACCENT);
-      canvas.setTextColor(COLOR_ACCENT, COLOR_HEX_ACTIVE);
-      canvas.drawString(dayBuf, cx, cy);
-    } else {
-      uint16_t dayCol = (col >= 5) ? COLOR_RED : COLOR_TEXT;
-      canvas.setTextColor(dayCol, COLOR_BG);
-      canvas.drawString(dayBuf, cx, cy);
-    }
-  }
-}
-
-// Draw Clock screen (view and edit time/date)
-void drawClockScreen() {
-  canvas.fillScreen(COLOR_BG);
-  drawTopStatusBar();
-  drawTopLeftCloseIcon();
-  drawTopRightGearIcon(isEditingClock);
-
-  const DateTimeRTC &dt = isEditingClock ? editTime : rtcTime;
-
-  canvas.setTextDatum(top_center);
-  canvas.setFont(&fonts::Font2);
-  if (isEditingClock) {
-    if (clockSyncStatusMsg[0] != '\0' && (millis() - clockSyncStatusMs < 2500UL)) {
-      bool syncOk = (strstr(clockSyncStatusMsg, "OK") != NULL);
-      canvas.setTextColor(syncOk ? COLOR_GREEN : COLOR_WARN, COLOR_BG);
-      canvas.drawString(clockSyncStatusMsg, 120, 38);
-    } else {
-      canvas.setTextColor(COLOR_WARN, COLOR_BG);
-      canvas.drawString("EDIT MODE (Tap value)", 120, 38);
-    }
-  } else {
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-    canvas.drawString("REAL TIME CLOCK", 120, 38);
-  }
-
-  int16_t row1Y = 92;
-  canvas.setTextDatum(middle_center);
-  canvas.setFont(&fonts::Font4);
-  canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-
-  char buf[16];
-  snprintf(buf, sizeof(buf), "%02u", dt.hour);
-  canvas.drawString(buf, 28, row1Y);
-  canvas.drawString(":", 52, row1Y);
-
-  snprintf(buf, sizeof(buf), "%02u", dt.minute);
-  canvas.drawString(buf, 76, row1Y);
-  canvas.drawString(":", 100, row1Y);
-
-  snprintf(buf, sizeof(buf), "%02u", dt.second);
-  canvas.drawString(buf, 124, row1Y);
-
-  canvas.setFont(&fonts::Font2);
-  canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-  snprintf(buf, sizeof(buf), "UTC%+d", (int16_t)utcOffset);
-  canvas.drawString(buf, 192, row1Y);
-
-  int16_t row2Y = 142;
-  canvas.setFont(&fonts::Font4);
-  canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-
-  snprintf(buf, sizeof(buf), "%02u", dt.day);
-  canvas.drawString(buf, 26, row2Y);
-  canvas.drawString(".", 48, row2Y);
-
-  snprintf(buf, sizeof(buf), "%02u", dt.month);
-  canvas.drawString(buf, 70, row2Y);
-  canvas.drawString(".", 92, row2Y);
-
-  snprintf(buf, sizeof(buf), "%04u", dt.year);
-  canvas.drawString(buf, 132, row2Y);
-
-  canvas.setFont(&fonts::Font2);
-  canvas.setTextColor(COLOR_GREEN, COLOR_BG);
-  canvas.drawString(DOW_NAMES[dt.dayOfWeek % 7], 204, row2Y);
-
-  if (isEditingClock) {
-    int16_t ulX = 0, ulW = 30, ulY = row1Y + 16;
-    switch (activeField) {
-      case FIELD_HOUR:  ulX = 10;  ulW = 36; ulY = row1Y + 16; break;
-      case FIELD_MIN:   ulX = 58;  ulW = 36; ulY = row1Y + 16; break;
-      case FIELD_SEC:   ulX = 106; ulW = 36; ulY = row1Y + 16; break;
-      case FIELD_UTC:   ulX = 160; ulW = 64; ulY = row1Y + 14; break;
-      case FIELD_DAY:   ulX = 8;   ulW = 36; ulY = row2Y + 16; break;
-      case FIELD_MONTH: ulX = 52;  ulW = 36; ulY = row2Y + 16; break;
-      case FIELD_YEAR:  ulX = 98;  ulW = 68; ulY = row2Y + 16; break;
-      case FIELD_DOW:   ulX = 180; ulW = 48; ulY = row2Y + 14; break;
-    }
-    canvas.fillRect(ulX, ulY, ulW, 3, COLOR_WARN);
-
-    // Decrement button (left triangle)
-    canvas.fillRoundRect(8, 184, 50, 46, 8, COLOR_HEX_FILL);
-    canvas.drawRoundRect(8, 184, 50, 46, 8, COLOR_ACCENT);
-    canvas.fillTriangle(21, 207, 43, 194, 43, 220, COLOR_ACCENT);
-
-    // GPS sync button (active when GPS fix is available)
-    bool gpsReady = gps.location.isValid() && gps.date.isValid() && gps.time.isValid() && (gps.date.year() >= 2020);
-    uint16_t gpsFill = gpsReady ? COLOR_HEX_ACTIVE : COLOR_TOPBAR;
-    uint16_t gpsBord = gpsReady ? COLOR_GREEN : COLOR_HEX_BORDER;
-    uint16_t gpsText = gpsReady ? COLOR_GREEN : COLOR_SUBTEXT;
-    canvas.fillRoundRect(63, 184, 54, 46, 8, gpsFill);
-    canvas.drawRoundRect(63, 184, 54, 46, 8, gpsBord);
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(gpsText, gpsFill);
-    canvas.drawString("GPS", 90, 207);
-
-    // NTP sync button (active when Wi-Fi is connected)
-    bool ntpReady = (WiFi.status() == WL_CONNECTED);
-    uint16_t ntpFill = ntpReady ? COLOR_HEX_ACTIVE : COLOR_TOPBAR;
-    uint16_t ntpBord = ntpReady ? COLOR_ACCENT : COLOR_HEX_BORDER;
-    uint16_t ntpText = ntpReady ? COLOR_ACCENT : COLOR_SUBTEXT;
-    canvas.fillRoundRect(123, 184, 54, 46, 8, ntpFill);
-    canvas.drawRoundRect(123, 184, 54, 46, 8, ntpBord);
-    canvas.setTextColor(ntpText, ntpFill);
-    canvas.drawString("NTP", 150, 207);
-
-    // Increment button (right triangle)
-    canvas.fillRoundRect(182, 184, 50, 46, 8, COLOR_HEX_FILL);
-    canvas.drawRoundRect(182, 184, 50, 46, 8, COLOR_ACCENT);
-    canvas.fillTriangle(219, 207, 197, 194, 197, 220, COLOR_ACCENT);
-  }
-}
-
-// Satellite color by GNSS constellation (GPS, GLONASS, Galileo, BeiDou)
-static uint16_t getGpsSystemColor(char sys) {
-  if (sys == 'G') return COLOR_GREEN;
-  if (sys == 'R') return COLOR_ACCENT;
-  if (sys == 'E') return COLOR_WARN;
-  return 0xF81F; // BeiDou / other
-}
-
-// Signal quality bar color by SNR value (dB-Hz)
-static uint16_t getGpsSnrColor(uint8_t snr) {
-  if (snr >= 35) return COLOR_GREEN;
-  if (snr >= 25) return COLOR_ACCENT;
-  if (snr >= 15) return COLOR_WARN;
-  if (snr > 0)   return COLOR_RED;
-  return COLOR_HEX_BORDER;
-}
-
-// Prune stale satellites (not received in NMEA GSV for over GPS_SAT_STALE_MS)
-static void pruneStaleGpsSats() {
-  uint32_t now = millis();
-  uint8_t dst = 0;
-  for (uint8_t i = 0; i < gpsSatCount; i++) {
-    if ((uint32_t)(now - gpsSats[i].lastSeenMs) <= GPS_SAT_STALE_MS) {
-      if (dst != i) gpsSats[dst] = gpsSats[i];
-      dst++;
-    }
-  }
-  gpsSatCount = dst;
-}
-
-// GPS page 2: polar satellite skyplot (N/E/S/W, elevation 0/30/60/90 deg)
-void drawGpsSkyplotScreen() {
-  pruneStaleGpsSats();
-
-  const int16_t cx = 120;
-  const int16_t cy = 128;
-  const int16_t rOuter = 78;
-  const int16_t r60    = 52; // 30 deg elevation
-  const int16_t r30    = 26; // 60 deg elevation
-
-  // Background and concentric horizon / 30 / 60 degree circles
-  canvas.fillCircle(cx, cy, rOuter, COLOR_TOPBAR);
-  canvas.drawCircle(cx, cy, rOuter, COLOR_ACCENT);
-  canvas.drawCircle(cx, cy, r60, COLOR_HEX_BORDER);
-  canvas.drawCircle(cx, cy, r30, COLOR_HEX_BORDER);
-
-  // N-S and W-E crosshairs
-  canvas.drawFastVLine(cx, cy - rOuter, rOuter * 2 + 1, COLOR_HEX_BORDER);
-  canvas.drawFastHLine(cx - rOuter, cy, rOuter * 2 + 1, COLOR_HEX_BORDER);
-
-  // Cardinal direction labels
-  canvas.setFont(&fonts::Font0);
-  canvas.setTextDatum(middle_center);
-  canvas.setTextColor(COLOR_WARN, COLOR_BG);
-  canvas.drawString("N", cx, 39);
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  canvas.drawString("S", cx, 215);
-  canvas.drawString("W", 30, cy);
-  canvas.drawString("E", 210, cy);
-
-  // Plot each visible satellite on the polar projection
-  uint8_t fixCount = 0;
-  for (uint8_t i = 0; i < gpsSatCount; i++) {
-    const GpsSatelliteInfo &s = gpsSats[i];
-    if (s.usedInFix) fixCount++;
-    int8_t elev = s.elevation;
-    if (elev < 0) elev = 0;
-    if (elev > 90) elev = 90;
-    float radius = ((90.0f - (float)elev) / 90.0f) * (float)(rOuter - 6);
-    float rad = (float)s.azimuth * DEG_TO_RAD;
-    int16_t sx = cx + (int16_t)lroundf(radius * sinf(rad));
-    int16_t sy = cy - (int16_t)lroundf(radius * cosf(rad));
-
-    uint16_t col = getGpsSystemColor(s.system);
-    if (s.snr > 0) {
-      canvas.fillCircle(sx, sy, 8, col);
-      if (s.usedInFix) {
-        canvas.drawCircle(sx, sy, 9, COLOR_TEXT);
-      }
-      canvas.setTextDatum(middle_center);
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(COLOR_BG, col);
-      char prnBuf[6];
-      snprintf(prnBuf, sizeof(prnBuf), "%u", (unsigned)s.prn);
-      canvas.drawString(prnBuf, sx, sy);
-    } else {
-      canvas.fillCircle(sx, sy, 7, COLOR_BG);
-      canvas.drawCircle(sx, sy, 7, col);
-      canvas.setTextDatum(middle_center);
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(col, COLOR_BG);
-      char prnBuf[6];
-      snprintf(prnBuf, sizeof(prnBuf), "%u", (unsigned)s.prn);
-      canvas.drawString(prnBuf, sx, sy);
-    }
-  }
-
-  if (gpsSatCount == 0) {
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font0);
-    bool noUart = (gps.charsProcessed() == 0) || (millis() - lastGpsByteMs > 5000UL);
-    canvas.setTextColor(noUart ? COLOR_RED : COLOR_WARN, COLOR_TOPBAR);
-    canvas.drawString(noUart ? "No GPS UART" : "Searching sats...", cx, cy);
-  }
-
-  // Bottom summary line and constellation legend
-  canvas.setFont(&fonts::Font0);
-  canvas.setTextDatum(middle_left);
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  char statBuf[26];
-  snprintf(statBuf, sizeof(statBuf), "View:%u Fix:%u", (unsigned)gpsSatCount, (unsigned)fixCount);
-  canvas.drawString(statBuf, 8, 231);
-
-  canvas.setTextDatum(middle_right);
-  canvas.setTextColor(COLOR_GREEN, COLOR_BG);
-  canvas.drawString("G", 174, 231);
-  canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-  canvas.drawString("R", 192, 231);
-  canvas.setTextColor(COLOR_WARN, COLOR_BG);
-  canvas.drawString("E", 210, 231);
-  canvas.setTextColor(0xF81F, COLOR_BG);
-  canvas.drawString("B", 228, 231);
-}
-
-// GPS page 3: satellite signal quality bar chart (SNR in dB-Hz)
-void drawGpsSnrChartScreen() {
-  pruneStaleGpsSats();
-
-  // Sort satellite indices by descending SNR (display up to 12 strongest)
-  uint8_t order[GPS_MAX_SATS];
-  for (uint8_t i = 0; i < gpsSatCount; i++) order[i] = i;
-  for (uint8_t i = 0; i < gpsSatCount; i++) {
-    for (uint8_t j = (uint8_t)(i + 1); j < gpsSatCount; j++) {
-      if (gpsSats[order[j]].snr > gpsSats[order[i]].snr) {
-        uint8_t tmp = order[i];
-        order[i] = order[j];
-        order[j] = tmp;
-      }
-    }
-  }
-
-  uint8_t trackedCount = 0;
-  uint16_t snrSum = 0;
-  for (uint8_t i = 0; i < gpsSatCount; i++) {
-    if (gpsSats[i].snr > 0) {
-      snrSum += gpsSats[i].snr;
-      trackedCount++;
-    }
-  }
-  uint8_t avgSnr = (trackedCount > 0) ? (uint8_t)(snrSum / trackedCount) : 0;
-
-  // Chart header
-  canvas.setFont(&fonts::Font0);
-  canvas.setTextDatum(middle_left);
-  canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-  canvas.drawString("GPS SNR (dB-Hz)", 8, 36);
-
-  char avgBuf[24];
-  snprintf(avgBuf, sizeof(avgBuf), "Avg:%u Trk:%u/%u",
-           (unsigned)avgSnr, (unsigned)trackedCount, (unsigned)gpsSatCount);
-  canvas.setTextDatum(middle_right);
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  canvas.drawString(avgBuf, 234, 36);
-
-  // Chart area (0..60 dB-Hz)
-  const int16_t gx = 24;
-  const int16_t gy = 46;
-  const int16_t gw = 210;
-  const int16_t gh = 148;
-  canvas.fillRoundRect(gx, gy, gw, gh, 5, COLOR_TOPBAR);
-  canvas.drawRoundRect(gx, gy, gw, gh, 5, COLOR_HEX_BORDER);
-
-  const int16_t plotTop = gy + 12;
-  const int16_t plotBot = gy + gh - 6;
-  const int16_t plotH   = plotBot - plotTop;
-
-  // Horizontal grid lines at 0, 20, 40, 60 dB-Hz
-  const uint8_t ticks[4] = {0, 20, 40, 60};
-  canvas.setTextDatum(middle_right);
-  for (uint8_t t = 0; t < 4; t++) {
-    int16_t ty = plotBot - (int16_t)(((int32_t)ticks[t] * plotH) / 60);
-    if (t > 0) {
-      for (int16_t dx = gx + 3; dx < gx + gw - 3; dx += 4) {
-        canvas.drawPixel(dx, ty, COLOR_HEX_BORDER);
-      }
-    }
-    char tb[6];
-    snprintf(tb, sizeof(tb), "%u", (unsigned)ticks[t]);
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-    canvas.drawString(tb, gx - 3, ty);
-  }
-
-  uint8_t showCount = (gpsSatCount < 12) ? gpsSatCount : 12;
-  if (showCount == 0) {
-    canvas.setTextDatum(middle_center);
-    bool noUart = (gps.charsProcessed() == 0) || (millis() - lastGpsByteMs > 5000UL);
-    canvas.setTextColor(noUart ? COLOR_RED : COLOR_WARN, COLOR_TOPBAR);
-    canvas.drawString(noUart ? "No GPS UART" : "Waiting GSV data...", gx + gw / 2, gy + gh / 2);
-  } else {
-    const int16_t slotW = (gw - 8) / 12; // 16 px
-    const int16_t barW  = 11;
-    for (uint8_t i = 0; i < showCount; i++) {
-      const GpsSatelliteInfo &s = gpsSats[order[i]];
-      uint8_t snrClamped = (s.snr > 60) ? 60 : s.snr;
-      int16_t bh = (int16_t)(((int32_t)snrClamped * plotH) / 60);
-      int16_t bx = gx + 5 + i * slotW + 2;
-      int16_t by = plotBot - bh;
-      uint16_t col = getGpsSnrColor(s.snr);
-
-      if (bh > 0) {
-        canvas.fillRect(bx, by, barW, bh, col);
-        if (s.usedInFix) {
-          canvas.drawFastHLine(bx, by, barW, COLOR_TEXT);
-        }
-      } else {
-        canvas.drawRect(bx, plotBot - 3, barW, 3, COLOR_HEX_BORDER);
-      }
-
-      // Numeric SNR value above bar
-      if (s.snr > 0) {
-        char sv[6];
-        snprintf(sv, sizeof(sv), "%u", (unsigned)s.snr);
-        canvas.setTextDatum(bottom_center);
-        canvas.setTextColor(COLOR_TEXT, COLOR_TOPBAR);
-        canvas.drawString(sv, bx + barW / 2, (by > gy + 11) ? (by - 1) : (gy + 11));
-      }
-
-      // Constellation prefix and PRN below X axis (2 compact lines)
-      char sysBuf[2] = {s.system, '\0'};
-      char prnBuf[5];
-      snprintf(prnBuf, sizeof(prnBuf), "%02u", (unsigned)(s.prn % 100));
-      canvas.setTextDatum(top_center);
-      canvas.setTextColor(getGpsSystemColor(s.system), COLOR_BG);
-      canvas.drawString(sysBuf, bx + barW / 2, gy + gh + 3);
-      canvas.setTextColor(s.usedInFix ? COLOR_TEXT : COLOR_SUBTEXT, COLOR_BG);
-      canvas.drawString(prnBuf, bx + barW / 2, gy + gh + 12);
-    }
-  }
-
-  // Bottom signal quality scale
-  canvas.setTextDatum(middle_left);
-  canvas.fillRect(10, 227, 6, 6, COLOR_RED);
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  canvas.drawString("<15", 19, 230);
-
-  canvas.fillRect(54, 227, 6, 6, COLOR_WARN);
-  canvas.drawString("15-24", 63, 230);
-
-  canvas.fillRect(112, 227, 6, 6, COLOR_ACCENT);
-  canvas.drawString("25-34", 121, 230);
-
-  canvas.fillRect(170, 227, 6, 6, COLOR_GREEN);
-  canvas.drawString("35+ dB", 179, 230);
-}
-
-// Draw GPS screen (3 pages: telemetry data, satellite skyplot, SNR chart)
-void drawGpsScreen() {
-  canvas.fillScreen(COLOR_BG);
-  drawTopStatusBar();
-  drawTopLeftCloseIcon();
-  drawTopRightGpsPageIcon();
-
-  if (gpsPage == 1) {
-    drawGpsSkyplotScreen();
-    return;
-  }
-  if (gpsPage == 2) {
-    drawGpsSnrChartScreen();
-    return;
-  }
-
-  canvas.setTextDatum(top_center);
-  canvas.setFont(&fonts::Font2);
-  canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-  canvas.drawString("GPS RECEIVER (MIA-M10Q)", 120, 32);
-
-  canvas.setTextDatum(top_left);
-  int16_t startY = 56;
-  int16_t stepY  = 25;
-  char lineBuf[44];
-
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  canvas.drawString("Lat:", 12, startY);
-  canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-  if (gps.location.isValid()) {
-    snprintf(lineBuf, sizeof(lineBuf), "%.6f", gps.location.lat());
-  } else {
-    snprintf(lineBuf, sizeof(lineBuf), "---.------");
-  }
-  canvas.drawString(lineBuf, 88, startY);
-
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  canvas.drawString("Lon:", 12, startY + stepY);
-  canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-  if (gps.location.isValid()) {
-    snprintf(lineBuf, sizeof(lineBuf), "%.6f", gps.location.lng());
-  } else {
-    snprintf(lineBuf, sizeof(lineBuf), "---.------");
-  }
-  canvas.drawString(lineBuf, 88, startY + stepY);
-
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  canvas.drawString("Alt:", 12, startY + stepY * 2);
-  canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-  if (gps.altitude.isValid()) {
-    snprintf(lineBuf, sizeof(lineBuf), "%.1f m", gps.altitude.meters());
-  } else {
-    snprintf(lineBuf, sizeof(lineBuf), "--- m");
-  }
-  canvas.drawString(lineBuf, 88, startY + stepY * 2);
-
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  canvas.drawString("Speed:", 12, startY + stepY * 3);
-  canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-  if (gps.speed.isValid()) {
-    snprintf(lineBuf, sizeof(lineBuf), "%.1f km/h", gps.speed.kmph());
-  } else {
-    snprintf(lineBuf, sizeof(lineBuf), "0.0 km/h");
-  }
-  canvas.drawString(lineBuf, 88, startY + stepY * 3);
-
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  canvas.drawString("Sat Time:", 12, startY + stepY * 4);
-  canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-  if (gps.time.isValid()) {
-    snprintf(lineBuf, sizeof(lineBuf), "%02u:%02u:%02u UTC",
-             gps.time.hour(), gps.time.minute(), gps.time.second());
-  } else {
-    snprintf(lineBuf, sizeof(lineBuf), "--:--:-- UTC");
-  }
-  canvas.drawString(lineBuf, 88, startY + stepY * 4);
-
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  canvas.drawString("Sats:", 12, startY + stepY * 5);
-  uint32_t sats = gps.satellites.isValid() ? (uint32_t)gps.satellites.value() : 0UL;
-  canvas.setTextColor((sats > 0) ? COLOR_GREEN : COLOR_WARN, COLOR_BG);
-  snprintf(lineBuf, sizeof(lineBuf), "%" PRIu32, sats);
-  canvas.drawString(lineBuf, 88, startY + stepY * 5);
-
-  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-  canvas.drawString("Status:", 12, startY + stepY * 6);
-  bool noUartData = (gps.charsProcessed() == 0) || (millis() - lastGpsByteMs > 5000UL);
-
-  if (noUartData) {
-    canvas.setTextColor(COLOR_RED, COLOR_BG);
-    snprintf(lineBuf, sizeof(lineBuf), "Error");
-  } else if (gnggaHdop.isValid() && gnggaHdop.value()[0] != '\0') {
-    canvas.setTextColor(COLOR_GREEN, COLOR_BG);
-    snprintf(lineBuf, sizeof(lineBuf), "HDOP: %s", gnggaHdop.value());
-  } else if (gps.hdop.isValid()) {
-    canvas.setTextColor(COLOR_GREEN, COLOR_BG);
-    snprintf(lineBuf, sizeof(lineBuf), "HDOP: %.2f", gps.hdop.hdop());
-  } else {
-    canvas.setTextColor(COLOR_WARN, COLOR_BG);
-    snprintf(lineBuf, sizeof(lineBuf), "HDOP: --");
-  }
-  canvas.drawString(lineBuf, 88, startY + stepY * 6);
-}
-
-// Button labels for calculator page 1
-const char* CALC_PAGE1_LABELS[5][4] = {
-  {"C", "+/-", "%", "/"},
-  {"7", "8",   "9", "*"},
-  {"4", "5",   "6", "-"},
-  {"1", "2",   "3", "+"},
-  {"0", "",    ".", "="}
-};
-
-// 16 button labels for calculator page 2 (includes |x| and rnd)
-const char* CALC_PAGE2_LABELS[16] = {
-  "n!",  "sqrt", "ln",   "lg",
-  "e^x", "2^x",  "10^x", "1/x",
-  "x^2", "x^3",  "x^y",  "x^1/y",
-  "pi",  "e",    "|x|",  "rnd"
-};
-
-// 14 button labels for calculator page 3 (trigonometric and hyperbolic functions)
-const char* CALC_PAGE3_LABELS[14] = {
-  "sin",  "cos",  "tan",  "cot",
-  "asin", "acos", "atan", "acot",
-  "sinh", "cosh", "tanh", "coth",
-  "sech", "csch"
-};
-
-// 6 button labels for calculator page 4 (inverse hyperbolic functions)
-const char* CALC_PAGE4_LABELS[6] = {
-  "asinh", "acosh",
-  "atanh", "acoth",
-  "asech", "acsch"
-};
-
-// Base selector and 5x4 keypad for calculator page 5 (number base converter with fractional support)
-const uint8_t CALC_PAGE5_BASE_VALS[4] = {2, 8, 10, 16};
-const char* CALC_PAGE5_BASE_LABELS[4] = {"BIN", "OCT", "DEC", "HEX"};
-const char* CALC_PAGE5_KEYS[5][4] = {
-  {"A", "B", "C",   "D"},
-  {"7", "8", "9",   "E"},
-  {"4", "5", "6",   "F"},
-  {"1", "2", "3",   "DEL"},
-  {"0", ".", "+/-", "CLR"}
-};
-
-bool isCalcBaseKeyAllowed(const char* key, uint8_t base) {
-  if (key == NULL || key[0] == '\0') return false;
-  if (strcmp(key, ".") == 0 || strcmp(key, "+/-") == 0 ||
-      strcmp(key, "DEL") == 0 || strcmp(key, "CLR") == 0) {
-    return true;
-  }
-  if (key[1] == '\0') {
-    int8_t d = -1;
-    if (key[0] >= '0' && key[0] <= '9') d = (int8_t)(key[0] - '0');
-    else if (key[0] >= 'A' && key[0] <= 'F') d = (int8_t)(10 + (key[0] - 'A'));
-    return (d >= 0 && d < (int8_t)base);
-  }
-  return false;
-}
-
-// Vector rendering of mathematical symbols for calculator page 2 buttons
-void drawCalcMathSymbol(int8_t funcIndex, int16_t cx, int16_t cy) {
-  canvas.setTextDatum(middle_center);
-  canvas.setTextColor(COLOR_TEXT, COLOR_HEX_ACTIVE);
-
-  if (funcIndex == 1) {
-    // Square root symbol: sqrt(x)
-    canvas.drawLine(cx - 12, cy + 1, cx - 9,  cy + 1, COLOR_TEXT);
-    canvas.drawLine(cx - 9,  cy + 1, cx - 6,  cy + 7, COLOR_TEXT);
-    canvas.drawLine(cx - 6,  cy + 7, cx - 2,  cy - 7, COLOR_TEXT);
-    canvas.drawLine(cx - 5,  cy + 7, cx - 1,  cy - 7, COLOR_TEXT);
-    canvas.drawLine(cx - 2,  cy - 7, cx + 11, cy - 7, COLOR_TEXT);
-    canvas.setFont(&fonts::Font2);
-    canvas.drawString("x", cx + 5, cy + 2);
-  } else if (funcIndex == 4) {
-    // Exponential symbol: e^x
-    canvas.setFont(&fonts::Font2);
-    canvas.drawString("e", cx - 4, cy + 2);
-    canvas.setFont(&fonts::Font0);
-    canvas.drawString("x", cx + 6, cy - 5);
-  } else if (funcIndex == 5) {
-    // Power of two symbol: 2^x
-    canvas.setFont(&fonts::Font2);
-    canvas.drawString("2", cx - 4, cy + 2);
-    canvas.setFont(&fonts::Font0);
-    canvas.drawString("x", cx + 6, cy - 5);
-  } else if (funcIndex == 6) {
-    // Power of ten symbol: 10^x
-    canvas.setFont(&fonts::Font2);
-    canvas.drawString("10", cx - 5, cy + 2);
-    canvas.setFont(&fonts::Font0);
-    canvas.drawString("x", cx + 10, cy - 5);
-  } else if (funcIndex == 8) {
-    // Square symbol: x^2
-    canvas.setFont(&fonts::Font2);
-    canvas.drawString("x", cx - 4, cy + 2);
-    canvas.setFont(&fonts::Font0);
-    canvas.drawString("2", cx + 6, cy - 5);
-  } else if (funcIndex == 9) {
-    // Cube symbol: x^3
-    canvas.setFont(&fonts::Font2);
-    canvas.drawString("x", cx - 4, cy + 2);
-    canvas.setFont(&fonts::Font0);
-    canvas.drawString("3", cx + 6, cy - 5);
-  } else if (funcIndex == 10) {
-    // Arbitrary power symbol: x^y
-    canvas.setFont(&fonts::Font2);
-    canvas.drawString("x", cx - 4, cy + 2);
-    canvas.setFont(&fonts::Font0);
-    canvas.drawString("y", cx + 6, cy - 5);
-  } else if (funcIndex == 11) {
-    // Arbitrary root symbol: y-th root of x
-    canvas.setFont(&fonts::Font0);
-    canvas.drawString("y", cx - 11, cy - 5);
-    canvas.drawLine(cx - 11, cy + 2, cx - 8,  cy + 2, COLOR_TEXT);
-    canvas.drawLine(cx - 8,  cy + 2, cx - 5,  cy + 8, COLOR_TEXT);
-    canvas.drawLine(cx - 5,  cy + 8, cx - 1,  cy - 7, COLOR_TEXT);
-    canvas.drawLine(cx - 4,  cy + 8, cx,      cy - 7, COLOR_TEXT);
-    canvas.drawLine(cx - 1,  cy - 7, cx + 12, cy - 7, COLOR_TEXT);
-    canvas.setFont(&fonts::Font2);
-    canvas.drawString("x", cx + 6, cy + 2);
-  } else {
-    canvas.setFont(&fonts::Font2);
-    canvas.drawString(CALC_PAGE2_LABELS[funcIndex], cx, cy);
-  }
-}
-
-// Draw infinity symbol (inf or -inf) in calculator result line
-void drawCalcInfinitySymbol(int8_t sign) {
-  int16_t cy = 48;
-  canvas.drawCircle(206, cy, 6, COLOR_TEXT);
-  canvas.drawCircle(206, cy, 5, COLOR_TEXT);
-  canvas.drawCircle(218, cy, 6, COLOR_TEXT);
-  canvas.drawCircle(218, cy, 5, COLOR_TEXT);
-
-  if (sign < 0) {
-    canvas.fillRect(184, cy - 1, 11, 2, COLOR_TEXT);
-  }
-}
-
-// Draw Calculator screen (SCREEN_CALC, 5 pages)
-void drawCalcScreen() {
-  canvas.fillScreen(COLOR_BG);
-  drawTopStatusBar();
-  drawTopLeftCloseIcon();
-  drawTopRightFuncIcon(calcSecondPage);
-
-  canvas.fillRoundRect(6, 31, 228, 34, 5, COLOR_TOPBAR);
-  canvas.drawRoundRect(6, 31, 228, 34, 5, (calcPage == 4) ? 0xFD20 : COLOR_HEX_BORDER);
-
-  if (calcPage == 4) {
-    // Active number base tag on left of display box
-    const char* baseTag = "DEC";
-    if (calcBaseMode == 2) baseTag = "BIN";
-    else if (calcBaseMode == 8) baseTag = "OCT";
-    else if (calcBaseMode == 16) baseTag = "HEX";
-    canvas.setTextDatum(middle_left);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(0xFD20, COLOR_TOPBAR);
-    canvas.drawString(baseTag, 11, 48);
-
-    // Converted value right-aligned with dynamic font size for long binary/fractional strings
-    canvas.setTextDatum(middle_right);
-    uint16_t strLen = (uint16_t)strlen(calcBaseStr);
-    if (strLen > 18) {
-      canvas.setFont(&fonts::Font0);
-    } else if (strLen > 10) {
-      canvas.setFont(&fonts::Font2);
-    } else {
-      canvas.setFont(&fonts::Font4);
-    }
-    canvas.setTextColor(calcBaseError ? COLOR_RED : COLOR_TEXT, COLOR_TOPBAR);
-    canvas.drawString(calcBaseStr, 228, 49);
-  } else {
-    if (calcPendingOp != 0) {
-      const char* opLabel = (calcPendingOp == 'r') ? "rt" : NULL;
-      char opStr[3];
-      if (opLabel != NULL) {
-        snprintf(opStr, sizeof(opStr), "%s", opLabel);
-      } else {
-        opStr[0] = calcPendingOp;
-        opStr[1] = '\0';
-      }
-      canvas.setTextDatum(middle_left);
-      canvas.setFont(&fonts::Font2);
-      canvas.setTextColor(COLOR_WARN, COLOR_TOPBAR);
-      canvas.drawString(opStr, 10, 48);
-    }
-
-    if (calcInfSign != 0) {
-      drawCalcInfinitySymbol(calcInfSign);
-    } else {
-      canvas.setTextDatum(middle_right);
-      uint16_t strLen = (uint16_t)strlen(calcDisplayStr);
-      if (strLen > 24) {
-        canvas.setFont(&fonts::Font0);
-      } else if (strLen > 11) {
-        canvas.setFont(&fonts::Font2);
-      } else {
-        canvas.setFont(&fonts::Font4);
-      }
-      canvas.setTextColor(calcError ? COLOR_RED : COLOR_TEXT, COLOR_TOPBAR);
-      canvas.drawString(calcDisplayStr, 228, 49);
-    }
-  }
-
-  canvas.setTextDatum(middle_center);
-  canvas.setFont(&fonts::Font2);
-
-  if (calcPage == 0) {
-    for (int8_t r = 0; r < 5; r++) {
-      for (int8_t c = 0; c < 4; c++) {
-        if (r == 4 && c == 1) continue;
-
-        int16_t bx = 6 + c * 57;
-        int16_t by = 69 + r * 34;
-        int16_t bw = (r == 4 && c == 0) ? 111 : 54;
-        int16_t bh = 31;
-
-        uint16_t fillCol = COLOR_HEX_FILL;
-        uint16_t bordCol = COLOR_HEX_BORDER;
-        if (c == 3) {
-          fillCol = COLOR_HEX_ACTIVE;
-          bordCol = COLOR_ACCENT;
-        } else if (r == 0) {
-          bordCol = COLOR_WARN;
-        }
-
-        canvas.fillRoundRect(bx, by, bw, bh, 5, fillCol);
-        canvas.drawRoundRect(bx, by, bw, bh, 5, bordCol);
-        canvas.setTextColor(COLOR_TEXT, fillCol);
-        canvas.drawString(CALC_PAGE1_LABELS[r][c], bx + bw / 2, by + bh / 2);
-      }
-    }
-  } else if (calcPage == 1) {
-    for (int8_t i = 0; i < 16; i++) {
-      int8_t r = i / 4;
-      int8_t c = i % 4;
-      int16_t bx = 6 + c * 57;
-      int16_t by = 69 + r * 42;
-      int16_t bw = 54;
-      int16_t bh = 38;
-
-      uint16_t bordCol = (i == 10 || i == 11) ? COLOR_WARN : ((i == 14 || i == 15) ? COLOR_GREEN : COLOR_ACCENT);
-      canvas.fillRoundRect(bx, by, bw, bh, 5, COLOR_HEX_ACTIVE);
-      canvas.drawRoundRect(bx, by, bw, bh, 5, bordCol);
-      drawCalcMathSymbol(i, bx + bw / 2, by + bh / 2);
-    }
-  } else if (calcPage == 2) {
-    for (int8_t i = 0; i < 14; i++) {
-      int16_t bx, by, bw, bh;
-      if (i < 12) {
-        int8_t r = i / 4;
-        int8_t c = i % 4;
-        bx = 6 + c * 57;
-        by = 69 + r * 42;
-        bw = 54;
-        bh = 38;
-      } else if (i == 12) {
-        bx = 6;
-        by = 69 + 3 * 42;
-        bw = 111;
-        bh = 38;
-      } else {
-        bx = 120;
-        by = 69 + 3 * 42;
-        bw = 114;
-        bh = 38;
-      }
-
-      uint16_t bordCol = (i >= 8) ? COLOR_GREEN : COLOR_ACCENT;
-      canvas.fillRoundRect(bx, by, bw, bh, 5, COLOR_HEX_ACTIVE);
-      canvas.drawRoundRect(bx, by, bw, bh, 5, bordCol);
-      canvas.setTextColor(COLOR_TEXT, COLOR_HEX_ACTIVE);
-      canvas.drawString(CALC_PAGE3_LABELS[i], bx + bw / 2, by + bh / 2);
-    }
-  } else if (calcPage == 3) {
-    // Calculator page 4: 6 inverse hyperbolic functions (3x2 grid)
-    for (int8_t i = 0; i < 6; i++) {
-      int8_t r = i / 2;
-      int8_t c = i % 2;
-      int16_t bx = (int16_t)(6 + c * 117);
-      int16_t by = (int16_t)(72 + r * 55);
-      int16_t bw = (c == 0) ? 111 : 114;
-      int16_t bh = 50;
-
-      canvas.fillRoundRect(bx, by, bw, bh, 6, COLOR_HEX_ACTIVE);
-      canvas.drawRoundRect(bx, by, bw, bh, 6, 0xF81F);
-      canvas.setTextColor(COLOR_TEXT, COLOR_HEX_ACTIVE);
-      canvas.drawString(CALC_PAGE4_LABELS[i], bx + bw / 2, by + bh / 2);
-    }
-  } else {
-    // Calculator page 5: Number base converter (BIN / OCT / DEC / HEX + 0-9, A-F, ., +/-, DEL, CLR)
-    for (int8_t c = 0; c < 4; c++) {
-      int16_t bx = (int16_t)(6 + c * 57);
-      int16_t by = 69;
-      int16_t bw = 54;
-      int16_t bh = 24;
-      bool activeBase = (calcBaseMode == CALC_PAGE5_BASE_VALS[c]);
-      uint16_t fillCol = activeBase ? COLOR_HEX_ACTIVE : COLOR_TOPBAR;
-      uint16_t bordCol = activeBase ? 0xFD20 : COLOR_HEX_BORDER;
-      uint16_t textCol = activeBase ? 0xFD20 : COLOR_SUBTEXT;
-      canvas.fillRoundRect(bx, by, bw, bh, 5, fillCol);
-      canvas.drawRoundRect(bx, by, bw, bh, 5, bordCol);
-      canvas.setFont(&fonts::Font2);
-      canvas.setTextColor(textCol, fillCol);
-      canvas.drawString(CALC_PAGE5_BASE_LABELS[c], bx + bw / 2, by + bh / 2);
-    }
-
-    for (int8_t r = 0; r < 5; r++) {
-      for (int8_t c = 0; c < 4; c++) {
-        const char* key = CALC_PAGE5_KEYS[r][c];
-        int16_t bx = (int16_t)(6 + c * 57);
-        int16_t by = (int16_t)(96 + r * 28);
-        int16_t bw = 54;
-        int16_t bh = 25;
-        bool allowed = isCalcBaseKeyAllowed(key, calcBaseMode);
-        bool isHexLetter = (key[1] == '\0' && key[0] >= 'A' && key[0] <= 'F');
-        bool isResetKey  = (strcmp(key, "CLR") == 0 || strcmp(key, "DEL") == 0);
-        bool isDotOrSign = (strcmp(key, ".") == 0 || strcmp(key, "+/-") == 0);
-
-        uint16_t fillCol = COLOR_HEX_FILL;
-        uint16_t bordCol = COLOR_HEX_BORDER;
-        uint16_t textCol = COLOR_TEXT;
-
-        if (!allowed) {
-          fillCol = COLOR_TOPBAR;
-          bordCol = 0x2104;
-          textCol = 0x4A49;
-        } else if (isResetKey) {
-          fillCol = COLOR_HEX_ACTIVE;
-          bordCol = (strcmp(key, "CLR") == 0) ? COLOR_RED : COLOR_WARN;
-          textCol = (strcmp(key, "CLR") == 0) ? COLOR_RED : COLOR_WARN;
-        } else if (isDotOrSign) {
-          fillCol = COLOR_HEX_ACTIVE;
-          bordCol = COLOR_ACCENT;
-          textCol = COLOR_ACCENT;
-        } else if (isHexLetter) {
-          fillCol = COLOR_HEX_ACTIVE;
-          bordCol = 0xFD20;
-          textCol = COLOR_TEXT;
-        }
-
-        canvas.fillRoundRect(bx, by, bw, bh, 5, fillCol);
-        canvas.drawRoundRect(bx, by, bw, bh, 5, bordCol);
-        if (strlen(key) >= 3) {
-          canvas.setFont(&fonts::Font0);
-        } else {
-          canvas.setFont(&fonts::Font2);
-        }
-        canvas.setTextColor(textCol, fillCol);
-        canvas.drawString(key, bx + bw / 2, by + bh / 2);
-      }
-    }
-  }
-}
-
-// Button labels for IR screen page 1 (0-9, A-F, CLR, Test LED, Send)
-const char* IR_PAD_LABELS[5][4] = {
-  {"A",   "B",        "C",    "D"},
-  {"7",   "8",        "9",    "E"},
-  {"4",   "5",        "6",    "F"},
-  {"1",   "2",        "3",    "CLR"},
-  {"0",   "Test LED", "Send", ""}
-};
-
-// Draw IR transmitter screen (SCREEN_IR: page 1 - code entry, page 2 - settings)
-void drawIrScreen() {
-  canvas.fillScreen(COLOR_BG);
-  drawTopStatusBar();
-  drawTopLeftCloseIcon();
-  drawTopRightGearIcon(irSettingsPage);
-
-  if (!irSettingsPage) {
-    canvas.fillRoundRect(6, 31, 228, 34, 5, COLOR_TOPBAR);
-    canvas.drawRoundRect(6, 31, 228, 34, 5, COLOR_HEX_BORDER);
-
-    canvas.setTextDatum(middle_left);
-    canvas.setFont(&fonts::Font2);
-    if (irTestNoticeMs != 0 && (millis() - irTestNoticeMs < 1800UL)) {
-      canvas.setTextColor(COLOR_WARN, COLOR_TOPBAR);
-      canvas.drawString("TEST", 12, 48);
-    } else if (irSentNoticeMs != 0 && (millis() - irSentNoticeMs < 1200UL)) {
-      canvas.setTextColor(COLOR_GREEN, COLOR_TOPBAR);
-      canvas.drawString("SENT", 12, 48);
-    } else {
-      canvas.setTextColor(COLOR_ACCENT, COLOR_TOPBAR);
-      canvas.drawString("0x", 12, 48);
-    }
-
-    canvas.setTextDatum(middle_right);
-    canvas.setFont(&fonts::Font4);
-    canvas.setTextColor(COLOR_TEXT, COLOR_TOPBAR);
-    canvas.drawString(irHexStr, 228, 49);
-
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font2);
-
-    for (int8_t r = 0; r < 5; r++) {
-      for (int8_t c = 0; c < 4; c++) {
-        if (r == 4 && c == 3) continue;
-
-        int16_t bx = 6 + c * 57;
-        int16_t by = 69 + r * 34;
-        int16_t bw = 54;
-        int16_t bh = 31;
-
-        if (r == 4) {
-          if (c == 0) {
-            bx = 6;
-            bw = 54;
-          } else if (c == 1) {
-            bx = 63;
-            bw = 82;
-          } else {
-            bx = 148;
-            bw = 83;
-          }
-        }
-
-        const char* lbl = IR_PAD_LABELS[r][c];
-        uint16_t fillCol = COLOR_HEX_FILL;
-        uint16_t bordCol = COLOR_HEX_BORDER;
-
-        if (strcmp(lbl, "Send") == 0) {
-          fillCol = COLOR_HEX_ACTIVE;
-          bordCol = COLOR_GREEN;
-        } else if (strcmp(lbl, "Test LED") == 0) {
-          fillCol = COLOR_HEX_ACTIVE;
-          bordCol = COLOR_WARN;
-        } else if (strcmp(lbl, "CLR") == 0) {
-          bordCol = COLOR_RED;
-        } else if (lbl[0] >= 'A' && lbl[0] <= 'F') {
-          fillCol = COLOR_HEX_ACTIVE;
-          bordCol = COLOR_ACCENT;
-        }
-
-        canvas.fillRoundRect(bx, by, bw, bh, 5, fillCol);
-        canvas.drawRoundRect(bx, by, bw, bh, 5, bordCol);
-        canvas.setTextColor(strcmp(lbl, "Test LED") == 0 ? COLOR_WARN : COLOR_TEXT, fillCol);
-        canvas.drawString(lbl, bx + bw / 2, by + bh / 2);
-      }
-    }
-  } else {
-    canvas.setTextDatum(top_center);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-    canvas.drawString("IR SETTINGS", 120, 36);
-
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-    canvas.drawString("Protocol:", 120, 62);
-
-    const char* protoLabels[3] = {"NEC", "RC-5", "RC-6"};
-    canvas.setTextDatum(middle_center);
-    for (int8_t i = 0; i < 3; i++) {
-      int16_t bx = 10 + i * 76;
-      int16_t by = 82;
-      int16_t bw = 68;
-      int16_t bh = 40;
-      bool sel = ((uint8_t)irProtocol == (uint8_t)i);
-
-      uint16_t fillCol = sel ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL;
-      uint16_t bordCol = sel ? COLOR_WARN       : COLOR_HEX_BORDER;
-      canvas.fillRoundRect(bx, by, bw, bh, 6, fillCol);
-      canvas.drawRoundRect(bx, by, bw, bh, 6, bordCol);
-      canvas.setTextColor(sel ? COLOR_WARN : COLOR_TEXT, fillCol);
-      canvas.drawString(protoLabels[i], bx + bw / 2, by + bh / 2);
-    }
-
-    canvas.setTextDatum(top_center);
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-    canvas.drawString("Frequency:", 120, 134);
-
-    const uint8_t freqVals[3] = {33, 36, 38};
-    const char* freqLabels[3] = {"33 kHz", "36 kHz", "38 kHz"};
-    canvas.setTextDatum(middle_center);
-    for (int8_t i = 0; i < 3; i++) {
-      int16_t bx = 10 + i * 76;
-      int16_t by = 154;
-      int16_t bw = 68;
-      int16_t bh = 40;
-      bool sel = (irCarrierKhz == freqVals[i]);
-
-      uint16_t fillCol = sel ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL;
-      uint16_t bordCol = sel ? COLOR_GREEN      : COLOR_HEX_BORDER;
-      canvas.fillRoundRect(bx, by, bw, bh, 6, fillCol);
-      canvas.drawRoundRect(bx, by, bw, bh, 6, bordCol);
-      canvas.setTextColor(sel ? COLOR_GREEN : COLOR_TEXT, fillCol);
-      canvas.drawString(freqLabels[i], bx + bw / 2, by + bh / 2);
-    }
-
-    char infoBuf[32];
-    snprintf(infoBuf, sizeof(infoBuf), "Active: %s  %u kHz",
-             protoLabels[(uint8_t)irProtocol], (uint16_t)irCarrierKhz);
-    canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-    canvas.drawString(infoBuf, 120, 216);
-  }
-}
+// Forward declarations required by extracted app modules
+void renderCurrentScreen();
+void releaseBleRadioForWifi();
+void drawTopRightModeBadge(const char* label, uint16_t borderCol);
+bool httpsGetPayload(const char* url, String& outPayload, size_t maxBytes, bool keepTail, int* outCode);
+bool jsonExtractString(const String& src, const char* key, int fromPos, int limitPos, char* outBuf, size_t outSize, int* nextPos);
+bool jsonExtractFloat(const String& src, const char* key, int fromPos, int limitPos, float* outVal, int* nextPos);
+void loadWatchSettings();
+void saveWatchSettings();
+void applyCpuFrequencySetting();
+uint8_t getBrightnessPwmFromPercent(uint8_t pct);
+uint8_t getFullBrightnessPwm();
+uint8_t getHalfBrightnessPwm();
+uint8_t findDisplayTimeOptionIdx(uint16_t sec);
+void drawSettingsScreen();
+void handleSettingsScreenTap(int16_t x, int16_t y);
+
+// Extracted app modules (Clock, Calc, Calendar, GPS, IR remote, Step counter, Wi-Fi AP, NASA EPIC, Settings)
+#include "app_clock.h"
+#include "app_calc.h"
+#include "app_calendar.h"
+#include "app_gps.h"
+#include "app_ir.h"
+#include "app_step_counter.h"
+#include "app_wifi_ap.h"
+#include "app_nasa_epic.h"
+#include "app_settings.h"
 
 // Helper to scale RGB565 color brightness for 3D Earth lighting
 uint16_t shadeColor565(uint8_t r, uint8_t g, uint8_t b, float intensity) {
@@ -5244,42 +4782,7 @@ void drawEarthScreen() {
   }
 }
 
-// Draw Step counter screen (SCREEN_STEPS)
-void drawStepsScreen() {
-  canvas.fillScreen(COLOR_BG);
-  drawTopStatusBar();
-  drawTopLeftCloseIcon();
-  drawTopRightZeroIcon();
-
-  canvas.setTextDatum(top_center);
-  canvas.setFont(&fonts::Font2);
-  canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-  canvas.drawString("STEP COUNTER", 120, 42);
-
-  canvas.drawCircle(120, 134, 62, COLOR_HEX_BORDER);
-  canvas.drawCircle(120, 134, 58, COLOR_ACCENT);
-
-  char stepBuf[16];
-  snprintf(stepBuf, sizeof(stepBuf), "%" PRIu32, stepCount);
-  canvas.setTextDatum(middle_center);
-  canvas.setFont(&fonts::Font6);
-  canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-  canvas.drawString(stepBuf, 120, 128);
-
-  canvas.setFont(&fonts::Font2);
-  canvas.setTextColor(COLOR_GREEN, COLOR_BG);
-  canvas.drawString("steps", 120, 166);
-
-  canvas.setTextDatum(bottom_center);
-  canvas.setFont(&fonts::Font0);
-  if (bma423Ready) {
-    canvas.setTextColor(bma423HwPedometerReady ? COLOR_GREEN : COLOR_SUBTEXT, COLOR_BG);
-    canvas.drawString(bma423HwPedometerReady ? "BMA423 HW Pedometer" : "BMA423 Active", 120, 228);
-  } else {
-    canvas.setTextColor(COLOR_RED, COLOR_BG);
-    canvas.drawString("BMA423 Error", 120, 228);
-  }
-}
+// drawStepsScreen() extracted to app_step_counter.h
 
 // Draw bubble Inclinometer screen (SCREEN_INCLINOMETER)
 void drawInclinometerScreen() {
@@ -5520,160 +5023,9 @@ void deleteSavedWifiCredential(uint8_t index) {
   }
 }
 
-// Brightness helpers (5..100% -> 13..255 PWM, preventing zero active brightness) and settings load/save
-uint8_t getBrightnessPwmFromPercent(uint8_t pct) {
-  if (pct < BRIGHTNESS_MIN_PCT) pct = BRIGHTNESS_MIN_PCT;
-  if (pct > 100) pct = 100;
-  uint8_t pwm = (uint8_t)(((uint16_t)pct * 255U + 50U) / 100U);
-  if (pwm < BRIGHTNESS_MIN_PWM) pwm = BRIGHTNESS_MIN_PWM;
-  return pwm;
-}
+// Brightness helpers, LoRa/CPU frequency helpers, loadWatchSettings(), and saveWatchSettings() extracted to app_settings.h
 
-uint8_t getFullBrightnessPwm() {
-  return getBrightnessPwmFromPercent(settingDisplayBrightness);
-}
-
-uint8_t getHalfBrightnessPwm() {
-  uint8_t halfPwm = (uint8_t)(getFullBrightnessPwm() / 2U);
-  if (halfPwm < BRIGHTNESS_MIN_PWM) halfPwm = BRIGHTNESS_MIN_PWM;
-  return halfPwm;
-}
-
-uint8_t findDisplayTimeOptionIdx(uint16_t sec) {
-  for (uint8_t i = 0; i < DISPLAY_TIME_OPT_COUNT; i++) {
-    if (DISPLAY_TIME_OPTIONS[i] == sec) return i;
-  }
-  return 4; // Default 30 seconds
-}
-
-void loadWatchSettings() {
-  settingWifiEnabled       = true;
-  settingWifiAutoConnect   = true;
-  settingDisplayBrightness = 94;
-  settingDisplayLightSec   = 30;
-  settingTouchVibration    = true;
-  settingTouchSensitivity  = TOUCH_SENS_DEFAULT_VAL;
-  settingWakeTapCount      = 2;
-  settingChargeCurrentMa   = 200;
-  settingPowerGps          = true;
-  settingPowerLora         = true;
-  settingWakeOnTouch       = true;
-  settingWakeOnBma423      = true;
-  settingWakeOnButton      = true;
-
-  if (!settingsPrefs.begin("watch_cfg", true)) return;
-  settingWifiEnabled     = settingsPrefs.getBool("wifi_en", true);
-  settingWifiAutoConnect = settingsPrefs.getBool("wifi_auto", true);
-  uint8_t bri = settingsPrefs.getUChar("disp_bri", 94);
-  if (bri < BRIGHTNESS_MIN_PCT) bri = BRIGHTNESS_MIN_PCT;
-  if (bri > 100) bri = 100;
-  settingDisplayBrightness = bri;
-
-  uint16_t sec = settingsPrefs.getUShort("disp_sec", 30);
-  settingDisplayLightSec = DISPLAY_TIME_OPTIONS[findDisplayTimeOptionIdx(sec)];
-  settingTouchVibration  = settingsPrefs.getBool("touch_vib", true);
-
-  uint8_t tSens = settingsPrefs.getUChar("touch_sens", TOUCH_SENS_DEFAULT_VAL);
-  if (tSens < TOUCH_SENS_MIN_VAL || tSens > TOUCH_SENS_MAX_VAL) tSens = TOUCH_SENS_DEFAULT_VAL;
-  settingTouchSensitivity = tSens;
-
-  uint8_t wTaps = settingsPrefs.getUChar("wake_taps", 2);
-  settingWakeTapCount = (wTaps == 3) ? 3 : 2;
-
-  uint16_t chgMa = settingsPrefs.getUShort("chg_ma", 200);
-  if (chgMa != 100 && chgMa != 200 && chgMa != 300 && chgMa != 400) chgMa = 200;
-  settingChargeCurrentMa = chgMa;
-  settingPowerGps        = settingsPrefs.getBool("pwr_gps", true);
-  settingPowerLora       = settingsPrefs.getBool("pwr_lora", true);
-  settingWakeOnTouch     = settingsPrefs.getBool("wake_tch", true);
-  settingWakeOnBma423    = settingsPrefs.getBool("wake_bma", true);
-  settingWakeOnButton    = settingsPrefs.getBool("wake_btn", true);
-  if (!settingWakeOnTouch && !settingWakeOnBma423 && !settingWakeOnButton) {
-    settingWakeOnButton = true;
-  }
-
-  stepCount          = settingsPrefs.getULong("step_cnt", 0);
-  stepCountBase      = stepCount;
-  lastSavedStepCount = stepCount;
-
-  weatherAutoLocate      = settingsPrefs.getBool("w_auto", true);
-  uint8_t cIdx           = settingsPrefs.getUChar("w_city", 0);
-  weatherCityIdx         = (cIdx < WORLD_CAPITALS_COUNT) ? cIdx : 0;
-
-  // Load settings for 2 alarms and timer ringtone
-  alarms[0].hour     = settingsPrefs.getUChar("al0_h", 7) % 24;
-  alarms[0].minute   = settingsPrefs.getUChar("al0_m", 0) % 60;
-  alarms[0].enabled  = settingsPrefs.getBool("al0_on", false);
-  alarms[0].ringtone = (settingsPrefs.getUChar("al0_t", 0) == 1) ? RINGTONE_BELL : RINGTONE_BEEP;
-  uint8_t sn0        = settingsPrefs.getUChar("al0_sn", 5);
-  alarms[0].snoozeMin = (sn0 >= 5 && sn0 <= 30) ? sn0 : 5;
-
-  alarms[1].hour     = settingsPrefs.getUChar("al1_h", 8) % 24;
-  alarms[1].minute   = settingsPrefs.getUChar("al1_m", 30) % 60;
-  alarms[1].enabled  = settingsPrefs.getBool("al1_on", false);
-  alarms[1].ringtone = (settingsPrefs.getUChar("al1_t", 1) == 1) ? RINGTONE_BELL : RINGTONE_BEEP;
-  uint8_t sn1        = settingsPrefs.getUChar("al1_sn", 10);
-  alarms[1].snoozeMin = (sn1 >= 5 && sn1 <= 30) ? sn1 : 10;
-
-  timerRingtone      = (settingsPrefs.getUChar("tmr_t", 0) == 1) ? RINGTONE_BELL : RINGTONE_BEEP;
-  settingsPrefs.end();
-}
-
-void saveWatchSettings() {
-  if (settingDisplayBrightness < BRIGHTNESS_MIN_PCT) settingDisplayBrightness = BRIGHTNESS_MIN_PCT;
-  if (settingDisplayBrightness > 100) settingDisplayBrightness = 100;
-  if (settingTouchSensitivity < TOUCH_SENS_MIN_VAL) settingTouchSensitivity = TOUCH_SENS_MIN_VAL;
-  if (settingTouchSensitivity > TOUCH_SENS_MAX_VAL) settingTouchSensitivity = TOUCH_SENS_MAX_VAL;
-  if (settingWakeTapCount != 2 && settingWakeTapCount != 3) settingWakeTapCount = 2;
-  if (settingChargeCurrentMa != 100 && settingChargeCurrentMa != 200 &&
-      settingChargeCurrentMa != 300 && settingChargeCurrentMa != 400) {
-    settingChargeCurrentMa = 200;
-  }
-  if (!settingWakeOnTouch && !settingWakeOnBma423 && !settingWakeOnButton) {
-    settingWakeOnButton = true;
-  }
-  if (!settingsPrefs.begin("watch_cfg", false)) return;
-  settingsPrefs.putBool("wifi_en", settingWifiEnabled);
-  settingsPrefs.putBool("wifi_auto", settingWifiAutoConnect);
-  settingsPrefs.putUChar("disp_bri", settingDisplayBrightness);
-  settingsPrefs.putUShort("disp_sec", settingDisplayLightSec);
-  settingsPrefs.putBool("touch_vib", settingTouchVibration);
-  settingsPrefs.putUChar("touch_sens", settingTouchSensitivity);
-  settingsPrefs.putUChar("wake_taps", settingWakeTapCount);
-  settingsPrefs.putUShort("chg_ma", settingChargeCurrentMa);
-  settingsPrefs.putBool("pwr_gps", settingPowerGps);
-  settingsPrefs.putBool("pwr_lora", settingPowerLora);
-  settingsPrefs.putBool("wake_tch", settingWakeOnTouch);
-  settingsPrefs.putBool("wake_bma", settingWakeOnBma423);
-  settingsPrefs.putBool("wake_btn", settingWakeOnButton);
-  settingsPrefs.putBool("w_auto", weatherAutoLocate);
-  settingsPrefs.putUChar("w_city", weatherCityIdx);
-
-  settingsPrefs.putUChar("al0_h", alarms[0].hour);
-  settingsPrefs.putUChar("al0_m", alarms[0].minute);
-  settingsPrefs.putBool("al0_on", alarms[0].enabled);
-  settingsPrefs.putUChar("al0_t", (uint8_t)alarms[0].ringtone);
-  settingsPrefs.putUChar("al0_sn", alarms[0].snoozeMin);
-
-  settingsPrefs.putUChar("al1_h", alarms[1].hour);
-  settingsPrefs.putUChar("al1_m", alarms[1].minute);
-  settingsPrefs.putBool("al1_on", alarms[1].enabled);
-  settingsPrefs.putUChar("al1_t", (uint8_t)alarms[1].ringtone);
-  settingsPrefs.putUChar("al1_sn", alarms[1].snoozeMin);
-
-  settingsPrefs.putUChar("tmr_t", (uint8_t)timerRingtone);
-  settingsPrefs.end();
-}
-
-// Periodic save of step counter to Flash (every 10 minutes or on reset)
-void saveStepCountToFlash(bool force) {
-  lastStepSaveMs = millis();
-  if (!force && stepCount == lastSavedStepCount) return;
-  if (!settingsPrefs.begin("watch_cfg", false)) return;
-  settingsPrefs.putULong("step_cnt", stepCount);
-  settingsPrefs.end();
-  lastSavedStepCount = stepCount;
-}
+// saveStepCountToFlash() extracted to app_step_counter.h
 
 // Release BLE controller cleanly before Wi-Fi scans/connections so 2.4 GHz radio is free
 void releaseBleRadioForWifi() {
@@ -5903,6 +5255,12 @@ void applyWifiPowerState() {
   if (!settingWifiEnabled) {
     if (wifiJamActive) {
       stopWifiJamDetect();
+    }
+    if (wifiSdrActive) {
+      stopWifiSdr();
+    }
+    if (wifiCsiActive) {
+      stopWifiCsi();
     }
     if (hostsScanRunning) {
       stopHostsScan();
@@ -6315,6 +5673,10 @@ void updateWifiAutoAndConnect() {
       currentScreen != SCREEN_WIFI_CONNECT &&
       currentScreen != SCREEN_WIFI_ANALYZER &&
       currentScreen != SCREEN_WIFI_JAM &&
+      currentScreen != SCREEN_WIFI_SDR &&
+      currentScreen != SCREEN_WIFI_CSI &&
+      currentScreen != SCREEN_WIFI_AP &&
+      !wifiApActive &&
       currentScreen != SCREEN_SOUND_SPEC &&
       currentScreen != SCREEN_ACCEL_SPEC &&
       currentScreen != SCREEN_SOUND_GEN &&
@@ -6325,6 +5687,7 @@ void updateWifiAutoAndConnect() {
       currentScreen != SCREEN_BT_PRESENTER &&
       currentScreen != SCREEN_SUN_ACTIVITY &&
       currentScreen != SCREEN_WEATHER &&
+      currentScreen != SCREEN_NASA_EPIC &&
       (now - lastWifiAutoCheckMs >= WIFI_AUTO_CHECK_MS)) {
     lastWifiAutoCheckMs = now;
     WiFi.mode(WIFI_STA);
@@ -6805,436 +6168,7 @@ void drawWifiListScreen() {
   canvas.drawString("Delete", 199, 199);
 }
 
-// Draw Settings screen (options list and editing sub-screens)
-void drawSettingsScreen() {
-  canvas.fillScreen(COLOR_BG);
-  drawTopStatusBar();
-  drawTopLeftCloseIcon();
-
-  if (settingsView == SETTINGS_VIEW_LIST) {
-    // Settings list (8 items) with vertical scrolling via right-side triangle buttons
-    const char* itemTitles[SETTINGS_ITEM_COUNT] = {
-      "Wi-Fi power",
-      "Display light intensity",
-      "Display light time",
-      "Touch vibration",
-      "Touch sensitivity",
-      "Charge current",
-      "Power settings",
-      "Wake-up condition"
-    };
-    char valBufs[SETTINGS_ITEM_COUNT][24];
-    if (!settingWifiEnabled) {
-      snprintf(valBufs[0], sizeof(valBufs[0]), "OFF (Disabled)");
-    } else {
-      snprintf(valBufs[0], sizeof(valBufs[0]), "ON / Auto:%s", settingWifiAutoConnect ? "ON" : "OFF");
-    }
-    snprintf(valBufs[1], sizeof(valBufs[1]), "%u%%", (unsigned)settingDisplayBrightness);
-    if (settingDisplayLightSec == 0) {
-      snprintf(valBufs[2], sizeof(valBufs[2]), "0s (ON)");
-    } else {
-      snprintf(valBufs[2], sizeof(valBufs[2]), "%u s", (unsigned)settingDisplayLightSec);
-    }
-    snprintf(valBufs[3], sizeof(valBufs[3]), "%s", settingTouchVibration ? "ON" : "OFF");
-    snprintf(valBufs[4], sizeof(valBufs[4]), "0x80:%u / %ux tap",
-             (unsigned)settingTouchSensitivity, (unsigned)settingWakeTapCount);
-    snprintf(valBufs[5], sizeof(valBufs[5]), "%u mA (AXP2101)", (unsigned)settingChargeCurrentMa);
-    snprintf(valBufs[6], sizeof(valBufs[6]), "GPS:%s LoRa:%s",
-             settingPowerGps ? "ON" : "OFF", settingPowerLora ? "ON" : "OFF");
-    snprintf(valBufs[7], sizeof(valBufs[7]), "TCH:%s BMA:%s BTN:%s",
-             settingWakeOnTouch ? "ON" : "OFF",
-             settingWakeOnBma423 ? "ON" : "OFF",
-             settingWakeOnButton ? "ON" : "OFF");
-
-    uint8_t maxOffset = (SETTINGS_ITEM_COUNT > SETTINGS_VISIBLE_ROWS)
-                          ? (uint8_t)(SETTINGS_ITEM_COUNT - SETTINGS_VISIBLE_ROWS)
-                          : 0;
-    if (settingsScrollOffset > maxOffset) settingsScrollOffset = maxOffset;
-
-    for (uint8_t i = 0; i < SETTINGS_VISIBLE_ROWS; i++) {
-      uint8_t itemIdx = (uint8_t)(settingsScrollOffset + i);
-      if (itemIdx >= SETTINGS_ITEM_COUNT) break;
-      int16_t ry = (int16_t)(36 + i * 50);
-      canvas.fillRoundRect(6, ry, 188, 44, 8, COLOR_HEX_FILL);
-      canvas.drawRoundRect(6, ry, 188, 44, 8, COLOR_ACCENT);
-
-      canvas.setTextDatum(top_left);
-      canvas.setFont(&fonts::Font2);
-      canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
-      canvas.drawString(itemTitles[itemIdx], 12, ry + 6);
-
-      uint16_t valCol = COLOR_ACCENT;
-      if (itemIdx == 0) valCol = settingWifiEnabled ? COLOR_GREEN : COLOR_SUBTEXT;
-      else if (itemIdx == 2 && settingDisplayLightSec == 0) valCol = COLOR_GREEN;
-      else if (itemIdx == 3) valCol = settingTouchVibration ? COLOR_GREEN : COLOR_SUBTEXT;
-      else if (itemIdx == 4) valCol = COLOR_ACCENT;
-      else if (itemIdx == 5) valCol = COLOR_WARN;
-      else if (itemIdx == 6) valCol = (settingPowerGps || settingPowerLora) ? COLOR_GREEN : COLOR_SUBTEXT;
-      else if (itemIdx == 7) valCol = (settingWakeOnTouch || settingWakeOnBma423 || settingWakeOnButton) ? COLOR_GREEN : COLOR_RED;
-
-      canvas.setTextDatum(bottom_left);
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(valCol, COLOR_HEX_FILL);
-      canvas.drawString(valBufs[itemIdx], 12, ry + 38);
-
-      // Small right arrow indicating submenu navigation
-      canvas.fillTriangle(187, ry + 22, 180, ry + 17, 180, ry + 27, COLOR_SUBTEXT);
-    }
-
-    // Vertical scroll buttons with triangles on top-right and bottom-right
-    bool canUp   = (settingsScrollOffset > 0);
-    bool canDown = (settingsScrollOffset < maxOffset);
-
-    canvas.fillRoundRect(200, 36, 34, 44, 7, COLOR_HEX_FILL);
-    canvas.drawRoundRect(200, 36, 34, 44, 7, canUp ? COLOR_ACCENT : COLOR_HEX_BORDER);
-    canvas.fillTriangle(217, 48, 208, 66, 226, 66, canUp ? COLOR_ACCENT : COLOR_SUBTEXT);
-
-    char pageBuf[10];
-    snprintf(pageBuf, sizeof(pageBuf), "%u-%u/%u",
-             (unsigned)(settingsScrollOffset + 1),
-             (unsigned)(settingsScrollOffset + SETTINGS_VISIBLE_ROWS),
-             (unsigned)SETTINGS_ITEM_COUNT);
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-    canvas.drawString(pageBuf, 217, 133);
-
-    canvas.fillRoundRect(200, 186, 34, 44, 7, COLOR_HEX_FILL);
-    canvas.drawRoundRect(200, 186, 34, 44, 7, canDown ? COLOR_ACCENT : COLOR_HEX_BORDER);
-    canvas.fillTriangle(217, 218, 208, 200, 226, 200, canDown ? COLOR_ACCENT : COLOR_SUBTEXT);
-    return;
-  }
-
-  if (settingsView == SETTINGS_VIEW_WIFI_AUTO) {
-    // Wi-Fi power settings: global "Wi-Fi enabled" + "Wi-Fi autoconnect" toggles + OK / Cancel
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-    canvas.drawString("Wi-Fi power", 120, 46);
-
-    // Row 1: Wi-Fi enabled (global radio power)
-    int16_t r1Y = 64;
-    canvas.fillRoundRect(12, r1Y, 216, 44, 8, COLOR_HEX_FILL);
-    canvas.drawRoundRect(12, r1Y, 216, 44, 8, editWifiEnabled ? COLOR_GREEN : COLOR_HEX_BORDER);
-    canvas.setTextDatum(top_left);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
-    canvas.drawString("Wi-Fi enabled", 20, r1Y + 7);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(editWifiEnabled ? COLOR_GREEN : COLOR_SUBTEXT, COLOR_HEX_FILL);
-    canvas.drawString(editWifiEnabled ? "Global radio ON" : "Global radio OFF", 20, r1Y + 29);
-
-    int16_t sw1X = 166, sw1Y = r1Y + 10;
-    canvas.fillRoundRect(sw1X, sw1Y, 52, 24, 12, editWifiEnabled ? COLOR_HEX_ACTIVE : COLOR_TOPBAR);
-    canvas.drawRoundRect(sw1X, sw1Y, 52, 24, 12, editWifiEnabled ? COLOR_GREEN : COLOR_SUBTEXT);
-    canvas.fillCircle(editWifiEnabled ? (sw1X + 40) : (sw1X + 12), sw1Y + 12, 9,
-                      editWifiEnabled ? COLOR_GREEN : COLOR_SUBTEXT);
-
-    // Row 2: Wi-Fi autoconnect
-    int16_t r2Y = 116;
-    bool autoEffOn = editWifiEnabled && editWifiAutoConnect;
-    canvas.fillRoundRect(12, r2Y, 216, 44, 8, COLOR_HEX_FILL);
-    canvas.drawRoundRect(12, r2Y, 216, 44, 8, autoEffOn ? COLOR_GREEN : COLOR_HEX_BORDER);
-    canvas.setTextDatum(top_left);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(editWifiEnabled ? COLOR_TEXT : COLOR_SUBTEXT, COLOR_HEX_FILL);
-    canvas.drawString("Wi-Fi autoconnect", 20, r2Y + 7);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(autoEffOn ? COLOR_GREEN : COLOR_SUBTEXT, COLOR_HEX_FILL);
-    canvas.drawString(editWifiAutoConnect ? "Auto-join ON" : "Auto-join OFF", 20, r2Y + 29);
-
-    int16_t sw2X = 166, sw2Y = r2Y + 10;
-    canvas.fillRoundRect(sw2X, sw2Y, 52, 24, 12, autoEffOn ? COLOR_HEX_ACTIVE : COLOR_TOPBAR);
-    canvas.drawRoundRect(sw2X, sw2Y, 52, 24, 12, autoEffOn ? COLOR_GREEN : COLOR_SUBTEXT);
-    canvas.fillCircle(editWifiAutoConnect ? (sw2X + 40) : (sw2X + 12), sw2Y + 12, 9,
-                      autoEffOn ? COLOR_GREEN : COLOR_SUBTEXT);
-  }
-  else if (settingsView == SETTINGS_VIEW_BRIGHTNESS) {
-    // Backlight intensity slider (5-100%, min 5%) + OK / Cancel
-    uint8_t shownBri = editDisplayBrightness;
-    if (shownBri < BRIGHTNESS_MIN_PCT) shownBri = BRIGHTNESS_MIN_PCT;
-    if (shownBri > 100) shownBri = 100;
-
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-    canvas.drawString("Display light intensity", 120, 48);
-
-    char briBuf[12];
-    snprintf(briBuf, sizeof(briBuf), "%u%%", (unsigned)shownBri);
-    canvas.setFont(&fonts::Font4);
-    canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-    canvas.drawString(briBuf, 120, 84);
-
-    // Slider track (x = 22..218, width 196 px, range 5..100%)
-    int16_t trackX = 22, trackY = 122, trackW = 196, trackH = 14;
-    canvas.fillRoundRect(trackX, trackY, trackW, trackH, 7, COLOR_TOPBAR);
-    canvas.drawRoundRect(trackX, trackY, trackW, trackH, 7, COLOR_HEX_BORDER);
-
-    int16_t fillW = (int16_t)(((uint32_t)(shownBri - BRIGHTNESS_MIN_PCT) * (uint32_t)trackW) / (100U - BRIGHTNESS_MIN_PCT));
-    if (fillW > 2) {
-      canvas.fillRoundRect(trackX, trackY, fillW, trackH, 7, COLOR_ACCENT);
-    }
-
-    int16_t knobX = (int16_t)(trackX + fillW);
-    canvas.fillCircle(knobX, trackY + trackH / 2, 12, COLOR_TEXT);
-    canvas.drawCircle(knobX, trackY + trackH / 2, 12, COLOR_ACCENT);
-    canvas.fillCircle(knobX, trackY + trackH / 2, 5, COLOR_ACCENT);
-
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-    canvas.setTextDatum(top_left);
-    canvas.drawString("5%", 20, 148);
-    canvas.setTextDatum(top_right);
-    canvas.drawString("100%", 220, 148);
-  }
-  else if (settingsView == SETTINGS_VIEW_LIGHT_TIME) {
-    // Numeric indicator and left/right arrows (0,5,10,20,30,45,60,90,180 s) + OK / Cancel
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-    canvas.drawString("Display light time", 120, 48);
-
-    bool canLeft  = (editDisplayTimeIdx > 0);
-    bool canRight = (editDisplayTimeIdx + 1 < DISPLAY_TIME_OPT_COUNT);
-
-    // Left arrow
-    canvas.fillRoundRect(12, 84, 48, 52, 8, COLOR_HEX_FILL);
-    canvas.drawRoundRect(12, 84, 48, 52, 8, canLeft ? COLOR_ACCENT : COLOR_HEX_BORDER);
-    canvas.fillTriangle(26, 110, 44, 98, 44, 122, canLeft ? COLOR_ACCENT : COLOR_SUBTEXT);
-
-    // Right arrow
-    canvas.fillRoundRect(180, 84, 48, 52, 8, COLOR_HEX_FILL);
-    canvas.drawRoundRect(180, 84, 48, 52, 8, canRight ? COLOR_ACCENT : COLOR_HEX_BORDER);
-    canvas.fillTriangle(214, 110, 196, 98, 196, 122, canRight ? COLOR_ACCENT : COLOR_SUBTEXT);
-
-    // Center numeric readout
-    uint16_t secVal = DISPLAY_TIME_OPTIONS[editDisplayTimeIdx];
-    canvas.fillRoundRect(68, 78, 104, 64, 8, COLOR_TOPBAR);
-    canvas.drawRoundRect(68, 78, 104, 64, 8, (secVal == 0) ? COLOR_GREEN : COLOR_ACCENT);
-
-    char secBuf[16];
-    snprintf(secBuf, sizeof(secBuf), "%u s", (unsigned)secVal);
-    canvas.setFont(&fonts::Font4);
-    canvas.setTextColor((secVal == 0) ? COLOR_GREEN : COLOR_TEXT, COLOR_TOPBAR);
-    canvas.drawString(secBuf, 120, (secVal == 0) ? 104 : 110);
-
-    if (secVal == 0) {
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(COLOR_GREEN, COLOR_TOPBAR);
-      canvas.drawString("NEVER OFF", 120, 129);
-    }
-  }
-  else if (settingsView == SETTINGS_VIEW_TOUCH_VIB) {
-    // Touch haptic feedback toggle + OK / Cancel
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-    canvas.drawString("Touch vibration", 120, 52);
-
-    int16_t swX = 72, swY = 82, swW = 96, swH = 44;
-    uint16_t trackFill = editTouchVibration ? COLOR_HEX_ACTIVE : COLOR_TOPBAR;
-    uint16_t trackBord = editTouchVibration ? COLOR_GREEN : COLOR_SUBTEXT;
-    canvas.fillRoundRect(swX, swY, swW, swH, 22, trackFill);
-    canvas.drawRoundRect(swX, swY, swW, swH, 22, trackBord);
-
-    int16_t knobX = editTouchVibration ? (swX + swW - 22) : (swX + 22);
-    canvas.fillCircle(knobX, swY + 22, 16, editTouchVibration ? COLOR_GREEN : COLOR_SUBTEXT);
-    canvas.drawCircle(knobX, swY + 22, 16, COLOR_TEXT);
-
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(editTouchVibration ? COLOR_GREEN : COLOR_SUBTEXT, COLOR_BG);
-    canvas.drawString(editTouchVibration ? "ENABLED" : "DISABLED", 120, 148);
-  }
-  else if (settingsView == SETTINGS_VIEW_TOUCH_SENS) {
-    // Touchscreen sensitivity (FT6236 reg 0x80: 30..80, default 50) + wake gesture (2x / 3x tap)
-    uint8_t shownSens = editTouchSensitivity;
-    if (shownSens < TOUCH_SENS_MIN_VAL) shownSens = TOUCH_SENS_MIN_VAL;
-    if (shownSens > TOUCH_SENS_MAX_VAL) shownSens = TOUCH_SENS_MAX_VAL;
-    uint8_t thVal = touchSensitivityToThGroup(shownSens);
-
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-    canvas.drawString("Touch sensitivity", 120, 40);
-
-    char sensBuf[28];
-    snprintf(sensBuf, sizeof(sensBuf), "Reg 0x80: %u (def 50)", (unsigned)thVal);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
-    canvas.drawString(sensBuf, 120, 58);
-
-    // Touch sensitivity slider (x = 22..218, width 196 px, scale 30..80)
-    int16_t trackX = 22, trackY = 74, trackW = 196, trackH = 14;
-    canvas.fillRoundRect(trackX, trackY, trackW, trackH, 7, COLOR_TOPBAR);
-    canvas.drawRoundRect(trackX, trackY, trackW, trackH, 7, COLOR_HEX_BORDER);
-
-    int16_t fillW = (int16_t)(((uint32_t)(shownSens - TOUCH_SENS_MIN_VAL) * (uint32_t)trackW) / (TOUCH_SENS_MAX_VAL - TOUCH_SENS_MIN_VAL));
-    if (fillW > 2) {
-      canvas.fillRoundRect(trackX, trackY, fillW, trackH, 7, COLOR_ACCENT);
-    }
-
-    int16_t knobX = (int16_t)(trackX + fillW);
-    canvas.fillCircle(knobX, trackY + trackH / 2, 11, COLOR_TEXT);
-    canvas.drawCircle(knobX, trackY + trackH / 2, 11, COLOR_ACCENT);
-    canvas.fillCircle(knobX, trackY + trackH / 2, 4, COLOR_ACCENT);
-
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-    canvas.setTextDatum(top_left);
-    canvas.drawString("30", 20, 95);
-    canvas.setTextDatum(top_right);
-    canvas.drawString("80", 220, 95);
-
-    // Wake screen gesture selector: double or triple tap
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-    canvas.drawString("Wake screen gesture:", 120, 117);
-
-    bool isTriple = (editWakeTapCount == 3);
-    canvas.fillRoundRect(16, 128, 98, 34, 7, !isTriple ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL);
-    canvas.drawRoundRect(16, 128, 98, 34, 7, !isTriple ? COLOR_GREEN : COLOR_HEX_BORDER);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(!isTriple ? COLOR_GREEN : COLOR_SUBTEXT, !isTriple ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL);
-    canvas.drawString("2x TAP", 65, 145);
-
-    canvas.fillRoundRect(126, 128, 98, 34, 7, isTriple ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL);
-    canvas.drawRoundRect(126, 128, 98, 34, 7, isTriple ? COLOR_GREEN : COLOR_HEX_BORDER);
-    canvas.setTextColor(isTriple ? COLOR_GREEN : COLOR_SUBTEXT, isTriple ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL);
-    canvas.drawString("3x TAP", 175, 145);
-  }
-  else if (settingsView == SETTINGS_VIEW_CHARGE_CURR) {
-    // AXP2101 charge current selector: 100 mA, 200 mA, 300 mA, 400 mA + OK / Cancel
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-    canvas.drawString("Charge current", 120, 44);
-
-    char regBuf[28];
-    snprintf(regBuf, sizeof(regBuf), "AXP2101 Reg 0x62: 0x%02X", (unsigned)chargeCurrentToAxpReg(editChargeCurrentMa));
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-    canvas.drawString(regBuf, 120, 62);
-
-    for (uint8_t i = 0; i < CHARGE_CURRENT_OPT_COUNT; i++) {
-      uint16_t ma = CHARGE_CURRENT_OPTIONS[i];
-      bool sel = (editChargeCurrentMa == ma);
-      int16_t bx = (i % 2 == 0) ? 14 : 124;
-      int16_t by = (i < 2) ? 74 : 124;
-      canvas.fillRoundRect(bx, by, 102, 42, 8, sel ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL);
-      canvas.drawRoundRect(bx, by, 102, 42, 8, sel ? COLOR_GREEN : COLOR_HEX_BORDER);
-      char maBuf[12];
-      snprintf(maBuf, sizeof(maBuf), "%u mA", (unsigned)ma);
-      canvas.setFont(&fonts::Font2);
-      canvas.setTextColor(sel ? COLOR_GREEN : COLOR_TEXT, sel ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL);
-      canvas.drawString(maBuf, bx + 51, by + 21);
-    }
-  }
-  else if (settingsView == SETTINGS_VIEW_POWER) {
-    // AXP2101 GPS (BLDO1) and LoRa (ALDO4) power rail switches + OK / Cancel
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-    canvas.drawString("Power settings", 120, 44);
-
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
-    canvas.drawString("AXP2101 Reg 0x90 LDO Rails", 120, 60);
-
-    // Row 1: GPS power (BLDO1)
-    canvas.fillRoundRect(12, 72, 216, 44, 8, COLOR_HEX_FILL);
-    canvas.drawRoundRect(12, 72, 216, 44, 8, editPowerGps ? COLOR_GREEN : COLOR_HEX_BORDER);
-    canvas.setTextDatum(top_left);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
-    canvas.drawString("GPS power", 22, 78);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
-    canvas.drawString("BLDO1 (3.3V)", 22, 100);
-    canvas.fillRoundRect(156, 80, 62, 28, 14, editPowerGps ? COLOR_HEX_ACTIVE : COLOR_TOPBAR);
-    canvas.drawRoundRect(156, 80, 62, 28, 14, editPowerGps ? COLOR_GREEN : COLOR_SUBTEXT);
-    canvas.fillCircle(editPowerGps ? 204 : 170, 94, 10, editPowerGps ? COLOR_GREEN : COLOR_SUBTEXT);
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(editPowerGps ? COLOR_GREEN : COLOR_SUBTEXT, editPowerGps ? COLOR_HEX_ACTIVE : COLOR_TOPBAR);
-    canvas.drawString(editPowerGps ? "ON" : "OFF", editPowerGps ? 176 : 196, 94);
-
-    // Row 2: LoRa power (ALDO4)
-    canvas.fillRoundRect(12, 122, 216, 44, 8, COLOR_HEX_FILL);
-    canvas.drawRoundRect(12, 122, 216, 44, 8, editPowerLora ? COLOR_GREEN : COLOR_HEX_BORDER);
-    canvas.setTextDatum(top_left);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
-    canvas.drawString("LoRa power", 22, 128);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
-    canvas.drawString("ALDO4 (3.3V)", 22, 150);
-    canvas.fillRoundRect(156, 130, 62, 28, 14, editPowerLora ? COLOR_HEX_ACTIVE : COLOR_TOPBAR);
-    canvas.drawRoundRect(156, 130, 62, 28, 14, editPowerLora ? COLOR_GREEN : COLOR_SUBTEXT);
-    canvas.fillCircle(editPowerLora ? 204 : 170, 144, 10, editPowerLora ? COLOR_GREEN : COLOR_SUBTEXT);
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextColor(editPowerLora ? COLOR_GREEN : COLOR_SUBTEXT, editPowerLora ? COLOR_HEX_ACTIVE : COLOR_TOPBAR);
-    canvas.drawString(editPowerLora ? "ON" : "OFF", editPowerLora ? 176 : 196, 144);
-  }
-  else if (settingsView == SETTINGS_VIEW_WAKE_CONDITION) {
-    // Wake-up condition switches: Touch (IO16), BMA423 (IO14), Button (IO0) + OK / Cancel
-    canvas.setTextDatum(middle_center);
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextColor(COLOR_TEXT, COLOR_BG);
-    canvas.drawString("Wake-up condition", 120, 38);
-
-    const char* wakeTitles[3] = {"Touch", "BMA423", "Button"};
-    const char* wakePins[3]   = {"TOUCH_INT (IO16)", "INT1 (IO14)", "BOOT (IO0)"};
-    bool wakeVals[3]          = {editWakeOnTouch, editWakeOnBma423, editWakeOnButton};
-
-    for (uint8_t r = 0; r < 3; r++) {
-      int16_t ry = (int16_t)(52 + r * 40);
-      bool on = wakeVals[r];
-      canvas.fillRoundRect(12, ry, 216, 36, 7, COLOR_HEX_FILL);
-      canvas.drawRoundRect(12, ry, 216, 36, 7, on ? COLOR_GREEN : COLOR_HEX_BORDER);
-      canvas.setTextDatum(top_left);
-      canvas.setFont(&fonts::Font2);
-      canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
-      canvas.drawString(wakeTitles[r], 20, ry + 3);
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
-      canvas.drawString(wakePins[r], 20, ry + 23);
-
-      // Compact pill toggle switch on right
-      canvas.fillRoundRect(158, ry + 6, 60, 24, 12, on ? COLOR_HEX_ACTIVE : COLOR_TOPBAR);
-      canvas.drawRoundRect(158, ry + 6, 60, 24, 12, on ? COLOR_GREEN : COLOR_SUBTEXT);
-      canvas.fillCircle(on ? 206 : 170, ry + 18, 8, on ? COLOR_GREEN : COLOR_SUBTEXT);
-      canvas.setTextDatum(middle_center);
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(on ? COLOR_GREEN : COLOR_SUBTEXT, on ? COLOR_HEX_ACTIVE : COLOR_TOPBAR);
-      canvas.drawString(on ? "ON" : "OFF", on ? 178 : 196, ry + 18);
-    }
-
-    if (!editWakeOnTouch && !editWakeOnBma423 && !editWakeOnButton) {
-      canvas.setTextDatum(middle_center);
-      canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(COLOR_RED, COLOR_BG);
-      canvas.drawString("Select at least 1 wake source", 120, 173);
-    }
-  }
-
-  // Shared Cancel (left) and OK (right) buttons for all Settings sub-screens
-  canvas.fillRoundRect(10, 178, 104, 44, 8, COLOR_HEX_FILL);
-  canvas.drawRoundRect(10, 178, 104, 44, 8, COLOR_RED);
-  canvas.setTextDatum(middle_center);
-  canvas.setFont(&fonts::Font2);
-  canvas.setTextColor(COLOR_RED, COLOR_HEX_FILL);
-  canvas.drawString("Cancel", 62, 200);
-
-  bool okDisabled = (settingsView == SETTINGS_VIEW_WAKE_CONDITION &&
-                     !editWakeOnTouch && !editWakeOnBma423 && !editWakeOnButton);
-  canvas.fillRoundRect(126, 178, 104, 44, 8, okDisabled ? COLOR_TOPBAR : COLOR_HEX_ACTIVE);
-  canvas.drawRoundRect(126, 178, 104, 44, 8, okDisabled ? COLOR_HEX_BORDER : COLOR_GREEN);
-  canvas.setTextColor(okDisabled ? COLOR_SUBTEXT : COLOR_TEXT, okDisabled ? COLOR_TOPBAR : COLOR_HEX_ACTIVE);
-  canvas.drawString("OK", 178, 200);
-}
+// drawSettingsScreen() extracted to app_settings.h
 
 // Format ASCII character label (0..127)
 void formatAsciiCharName(uint8_t code, char* outBuf, size_t bufSize) {
@@ -7249,6 +6183,33 @@ void formatAsciiCharName(uint8_t code, char* outBuf, size_t bufSize) {
   }
 }
 
+// Select localized string for the active interface language (EN / RU / ZH / AR)
+const char* selectUiStr(const char* en, const char* ru, const char* zh, const char* ar) {
+  if (settingUiLang == UI_LANG_RU) return ru;
+  if (settingUiLang == UI_LANG_ZH) return zh;
+  if (settingUiLang == UI_LANG_AR) return ar;
+  return en;
+}
+
+// Binary search for a 16px UTF-8 bitmap glyph (Simplified Chinese & shaped Arabic) in PROGMEM
+bool findUiUtf8Glyph(uint16_t cp, UiUtf8Glyph16* outGlyph) {
+  int16_t lo = 0;
+  int16_t hi = (int16_t)UI_UTF8_GLYPH_COUNT - 1;
+  while (lo <= hi) {
+    int16_t mid = (int16_t)((lo + hi) >> 1);
+    uint16_t midCp = pgm_read_word(&UI_UTF8_GLYPHS_16[mid].cp);
+    if (midCp == cp) {
+      if (outGlyph) {
+        memcpy_P(outGlyph, &UI_UTF8_GLYPHS_16[mid], sizeof(UiUtf8Glyph16));
+      }
+      return true;
+    }
+    if (midCp < cp) lo = (int16_t)(mid + 1);
+    else hi = (int16_t)(mid - 1);
+  }
+  return false;
+}
+
 // Draw CP1251 bitmap glyph (0x80..0xFF) from 5x7 matrix
 void drawCp1251Glyph5x7(uint8_t code, int16_t x, int16_t y, uint16_t color, uint8_t scale) {
   if (code < 128) return;
@@ -7260,6 +6221,213 @@ void drawCp1251Glyph5x7(uint8_t code, int16_t x, int16_t y, uint16_t color, uint
         canvas.fillRect((int16_t)(x + c * scale), (int16_t)(y + r * scale), scale, scale, color);
       }
     }
+  }
+}
+
+// Draw 5x8 Latin-Extended diacritic glyph (FR/DE/IT/ES/PL)
+bool drawLatinExtGlyph5x8(uint16_t cp, int16_t x, int16_t y, uint16_t color, uint8_t scale) {
+  int16_t lo = 0;
+  int16_t hi = (int16_t)UI_LATIN_EXT_COUNT - 1;
+  while (lo <= hi) {
+    int16_t mid = (int16_t)((lo + hi) >> 1);
+    uint16_t midCp = pgm_read_word(&UI_LATIN_EXT_5X8[mid].cp);
+    if (midCp == cp) {
+      for (uint8_t c = 0; c < 5; c++) {
+        uint8_t bits = pgm_read_byte(&UI_LATIN_EXT_5X8[mid].cols[c]);
+        for (uint8_t r = 0; r < 8; r++) {
+          if (bits & (1U << r)) {
+            canvas.fillRect((int16_t)(x + c * scale), (int16_t)(y + (int16_t)(r - 1) * scale), scale, scale, color);
+          }
+        }
+      }
+      return true;
+    }
+    if (midCp < cp) lo = (int16_t)(mid + 1);
+    else hi = (int16_t)(mid - 1);
+  }
+  return false;
+}
+
+// Draw mixed ASCII + CP1251 (Russian) + Latin-Ext (FR/DE/IT/ES/PL) + UTF-8 16px (ZH/AR/FA/HE) string
+// (align: 0=left,1=center,2=right; valign: 0=top,1=middle,2=bottom)
+void drawUiText(const char* text, int16_t x, int16_t y, uint16_t fg, uint16_t bg,
+                uint8_t scale, uint8_t align, uint8_t valign) {
+  if (!text || text[0] == '\0') return;
+  if (scale == 0) scale = 1;
+  size_t len = strlen(text);
+  int16_t charW = (int16_t)(6 * scale);
+  int16_t totalW = 0;
+  bool hasUtf816 = false;
+  bool allowUtf8 = (settingUiLang != UI_LANG_RU);
+  UiUtf8Glyph16 glyph;
+
+  for (size_t i = 0; i < len; ) {
+    uint8_t b0 = (uint8_t)text[i];
+    if (allowUtf8 && i + 2 < len && (b0 & 0xF0U) == 0xE0U &&
+        (((uint8_t)text[i + 1]) & 0xC0U) == 0x80U &&
+        (((uint8_t)text[i + 2]) & 0xC0U) == 0x80U) {
+      uint16_t cp = (uint16_t)(((uint16_t)(b0 & 0x0FU) << 12) |
+                               ((uint16_t)(((uint8_t)text[i + 1]) & 0x3FU) << 6) |
+                               ((uint16_t)(((uint8_t)text[i + 2]) & 0x3FU)));
+      if (findUiUtf8Glyph(cp, &glyph)) {
+        totalW = (int16_t)(totalW + glyph.width);
+        hasUtf816 = true;
+        i += 3;
+        continue;
+      }
+    } else if (allowUtf8 && i + 1 < len && (b0 & 0xE0U) == 0xC0U &&
+               (((uint8_t)text[i + 1]) & 0xC0U) == 0x80U) {
+      uint16_t cp = (uint16_t)(((uint16_t)(b0 & 0x1FU) << 6) |
+                               ((uint16_t)(((uint8_t)text[i + 1]) & 0x3FU)));
+      if (findUiUtf8Glyph(cp, &glyph)) {
+        totalW = (int16_t)(totalW + glyph.width);
+        hasUtf816 = true;
+        i += 2;
+        continue;
+      }
+      totalW = (int16_t)(totalW + charW);
+      i += 2;
+      continue;
+    }
+    totalW = (int16_t)(totalW + charW);
+    i += 1;
+  }
+
+  int16_t lineH = hasUtf816 ? 16 : (int16_t)(7 * scale);
+  int16_t startX = x;
+  if (align == 1) startX = (int16_t)(x - totalW / 2);
+  else if (align == 2) startX = (int16_t)(x - totalW);
+  int16_t startY = y;
+  if (valign == 1) startY = (int16_t)(y - lineH / 2);
+  else if (valign == 2) startY = (int16_t)(y - lineH);
+  int16_t asciiY = hasUtf816 ? (int16_t)(startY + (lineH - (int16_t)(7 * scale)) / 2) : startY;
+
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextSize(scale);
+  canvas.setTextDatum(top_left);
+  canvas.setTextColor(fg, bg);
+  int16_t curX = startX;
+  for (size_t i = 0; i < len; ) {
+    uint8_t b0 = (uint8_t)text[i];
+    if (allowUtf8 && i + 2 < len && (b0 & 0xF0U) == 0xE0U &&
+        (((uint8_t)text[i + 1]) & 0xC0U) == 0x80U &&
+        (((uint8_t)text[i + 2]) & 0xC0U) == 0x80U) {
+      uint16_t cp = (uint16_t)(((uint16_t)(b0 & 0x0FU) << 12) |
+                               ((uint16_t)(((uint8_t)text[i + 1]) & 0x3FU) << 6) |
+                               ((uint16_t)(((uint8_t)text[i + 2]) & 0x3FU)));
+      if (findUiUtf8Glyph(cp, &glyph)) {
+        for (uint8_t r = 0; r < 16; r++) {
+          uint16_t bits = glyph.rows[r];
+          if (!bits) continue;
+          for (uint8_t c = 0; c < glyph.width; c++) {
+            if (bits & (uint16_t)(0x8000U >> c)) {
+              canvas.drawPixel((int16_t)(curX + c), (int16_t)(startY + r), fg);
+            }
+          }
+        }
+        curX = (int16_t)(curX + glyph.width);
+        i += 3;
+        continue;
+      }
+    } else if (allowUtf8 && i + 1 < len && (b0 & 0xE0U) == 0xC0U &&
+               (((uint8_t)text[i + 1]) & 0xC0U) == 0x80U) {
+      uint16_t cp = (uint16_t)(((uint16_t)(b0 & 0x1FU) << 6) |
+                               ((uint16_t)(((uint8_t)text[i + 1]) & 0x3FU)));
+      if (findUiUtf8Glyph(cp, &glyph)) {
+        for (uint8_t r = 0; r < 16; r++) {
+          uint16_t bits = glyph.rows[r];
+          if (!bits) continue;
+          for (uint8_t c = 0; c < glyph.width; c++) {
+            if (bits & (uint16_t)(0x8000U >> c)) {
+              canvas.drawPixel((int16_t)(curX + c), (int16_t)(startY + r), fg);
+            }
+          }
+        }
+        curX = (int16_t)(curX + glyph.width);
+        i += 2;
+        continue;
+      }
+      if (!drawLatinExtGlyph5x8(cp, curX, asciiY, fg, scale)) {
+        canvas.drawString("?", curX, asciiY);
+      }
+      curX = (int16_t)(curX + charW);
+      i += 2;
+      continue;
+    }
+    if (b0 >= 128) {
+      drawCp1251Glyph5x7(b0, curX, asciiY, fg, scale);
+    } else if (b0 >= 32) {
+      char one[2] = {(char)b0, '\0'};
+      canvas.drawString(one, curX, asciiY);
+    }
+    curX = (int16_t)(curX + charW);
+    i += 1;
+  }
+  canvas.setTextSize(1);
+}
+
+// Precompute 256-entry RGB565 LUT for monochrome & inverted interface styles (1..9)
+void buildUiStyleLut(uint8_t style) {
+  for (uint16_t y = 0; y < 256; y++) {
+    uint16_t yLift = (uint16_t)(y + ((y * (255U - y)) >> 9));
+    if (yLift > 255U) yLift = 255U;
+    uint16_t hiTint = (y > 200U) ? (uint16_t)(((y - 200U) * 90U) / 55U) : 0U;
+    uint16_t r8 = yLift, g8 = yLift, b8 = yLift;
+    if (style == UI_STYLE_RED) {
+      r8 = yLift; g8 = hiTint; b8 = hiTint;
+    } else if (style == UI_STYLE_GREEN) {
+      r8 = hiTint; g8 = yLift; b8 = hiTint;
+    } else if (style == UI_STYLE_BLUE) {
+      uint16_t gBlue = (uint16_t)((yLift * 45U) / 255U + ((y > 200U) ? (((y - 200U) * 75U) / 55U) : 0U));
+      if (gBlue > 255U) gBlue = 255U;
+      r8 = hiTint; g8 = gBlue; b8 = yLift;
+    } else if (style == UI_STYLE_YELLOW) {
+      uint16_t gYel = (uint16_t)((yLift * 230U) / 255U + (hiTint >> 2));
+      if (gYel > 255U) gYel = 255U;
+      r8 = yLift; g8 = gYel; b8 = hiTint;
+    } else if (style == UI_STYLE_PINK) {
+      uint16_t gPink = (uint16_t)((yLift * 82U) / 255U + hiTint);
+      uint16_t bPink = (uint16_t)((yLift * 188U) / 255U + (hiTint >> 1));
+      if (gPink > 255U) gPink = 255U;
+      if (bPink > 255U) bPink = 255U;
+      r8 = yLift; g8 = gPink; b8 = bPink;
+    } else if (style == UI_STYLE_CYAN) {
+      uint16_t rCyan = (uint16_t)((yLift * 40U) / 255U + hiTint);
+      uint16_t gCyan = (uint16_t)((yLift * 212U) / 255U + (hiTint >> 1));
+      if (rCyan > 255U) rCyan = 255U;
+      if (gCyan > 255U) gCyan = 255U;
+      r8 = rCyan; g8 = gCyan; b8 = yLift;
+    } else if (style == UI_STYLE_ORANGE) {
+      uint16_t gOrg = (uint16_t)((yLift * 132U) / 255U + (hiTint >> 1));
+      if (gOrg > 255U) gOrg = 255U;
+      r8 = yLift; g8 = gOrg; b8 = (uint16_t)(hiTint >> 1);
+    } else if (style == UI_STYLE_WHITE_INV) {
+      uint16_t inv = (y <= 12U) ? 255U : (uint16_t)(255U - yLift);
+      r8 = inv; g8 = inv; b8 = inv;
+    }
+    uint16_t rgb565 = (uint16_t)(((r8 & 0xF8U) << 8) | ((g8 & 0xFCU) << 3) | (b8 >> 3));
+    uiStyleLutHi[y] = (uint8_t)(rgb565 >> 8);
+    uiStyleLutLo[y] = (uint8_t)(rgb565 & 0xFFU);
+  }
+}
+
+// Post-process 240x240 RGB565 framebuffer into shades of the selected monochrome/inverted style
+void applyUiStyleFilterToCanvas() {
+  if (settingUiStyle == UI_STYLE_COLOR || settingUiStyle >= UI_STYLE_COUNT) return;
+  uint8_t* buf = (uint8_t*)canvas.getBuffer();
+  if (!buf) return;
+  const uint32_t totalBytes = 240UL * 240UL * 2UL;
+  for (uint32_t i = 0; i < totalBytes; i += 2) {
+    uint16_t rgb565 = ((uint16_t)buf[i] << 8) | (uint16_t)buf[i + 1];
+    uint8_t r5 = (uint8_t)((rgb565 >> 11) & 0x1F);
+    uint8_t g6 = (uint8_t)((rgb565 >> 5) & 0x3F);
+    uint8_t b5 = (uint8_t)(rgb565 & 0x1F);
+    uint8_t r8 = (uint8_t)((r5 << 3) | (r5 >> 2));
+    uint8_t g8 = (uint8_t)((g6 << 2) | (g6 >> 4));
+    uint8_t b8 = (uint8_t)((b5 << 3) | (b5 >> 2));
+    uint8_t lum = (uint8_t)((77U * r8 + 150U * g8 + 29U * b8) >> 8);
+    buf[i]     = uiStyleLutHi[lum];
+    buf[i + 1] = uiStyleLutLo[lum];
   }
 }
 
@@ -12314,6 +11482,1338 @@ void drawVoltageDividerScreen() {
 }
 
 // ============================================================================
+// 7.11G. NOTE CHART SCREEN (SCREEN_NOTE_CHART: EQUAL TEMPERAMENT A4=440Hz)
+// ============================================================================
+
+const char* NOTE_CHART_NAMES[12] = {
+  "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+};
+const char* NOTE_CHART_SOLFEGE[12] = {
+  "Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"
+};
+const bool NOTE_CHART_IS_SHARP[12] = {
+  false, true, false, true, false, false, true, false, true, false, true, false
+};
+
+uint8_t noteChartOctave       = 4;     // 0..8 (default Octave 4)
+uint8_t noteChartSelected     = 9;     // 0..11 (default A4 = 440.00 Hz)
+bool noteChartSoundOn         = true;  // Optional tone preview via MAX98357A (DLDO1 gated)
+uint32_t noteChartToneEndMs   = 0;     // Auto-stop timestamp for preview tone
+
+double calcNoteChartFreqHz(uint8_t octave, uint8_t semitone) {
+  int16_t midi = (int16_t)(octave + 1) * 12 + (int16_t)(semitone % 12);
+  return 440.0 * pow(2.0, ((double)midi - 69.0) / 12.0);
+}
+
+void playNoteChartTone(uint8_t octave, uint8_t semitone) {
+  if (!noteChartSoundOn) return;
+  double f = calcNoteChartFreqHz(octave, semitone);
+  if (f < 80.0) f = 80.0;
+  if (f > 5000.0) f = 5000.0;
+  startCwToneAudio((float)f, 0.35f);
+  cwToneGateOn = true;
+  noteChartToneEndMs = millis() + 320UL;
+}
+
+void stopNoteChartTone() {
+  if (noteChartToneEndMs != 0) {
+    noteChartToneEndMs = 0;
+    stopCwToneAudio();
+  }
+}
+
+void drawNoteChartScreen() {
+  canvas.fillScreen(COLOR_BG);
+  drawTopStatusBar();
+  drawTopLeftCloseIcon();
+
+  // Top-right SND toggle badge (gates MAX98357A preview tone)
+  uint16_t sndCol = noteChartSoundOn ? COLOR_GREEN : COLOR_SUBTEXT;
+  canvas.fillRoundRect(200, 2, 36, 24, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(200, 2, 36, 24, 6, sndCol);
+  canvas.setTextDatum(middle_center);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(sndCol, COLOR_HEX_FILL);
+  canvas.drawString(noteChartSoundOn ? "SND" : "MUTE", 218, 14);
+
+  // Selected note summary card (y = 31..69)
+  int16_t selMidi = (int16_t)(noteChartOctave + 1) * 12 + (int16_t)noteChartSelected;
+  double selFreq  = calcNoteChartFreqHz(noteChartOctave, noteChartSelected);
+  double periodMs = (selFreq > 0.0) ? (1000.0 / selFreq) : 0.0;
+
+  canvas.fillRoundRect(6, 31, 228, 38, 6, COLOR_TOPBAR);
+  canvas.drawRoundRect(6, 31, 228, 38, 6, COLOR_ACCENT);
+
+  char noteTitle[12];
+  snprintf(noteTitle, sizeof(noteTitle), "%s%u", NOTE_CHART_NAMES[noteChartSelected], (unsigned)noteChartOctave);
+  canvas.setTextDatum(middle_left);
+  canvas.setFont(&fonts::Font4);
+  canvas.setTextColor(NOTE_CHART_IS_SHARP[noteChartSelected] ? COLOR_WARN : COLOR_ACCENT, COLOR_TOPBAR);
+  canvas.drawString(noteTitle, 14, 50);
+
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(COLOR_SUBTEXT, COLOR_TOPBAR);
+  canvas.drawString(NOTE_CHART_SOLFEGE[noteChartSelected], 72, 50);
+
+  char freqBuf[20];
+  if (selFreq >= 1000.0) {
+    snprintf(freqBuf, sizeof(freqBuf), "%.1f Hz", selFreq);
+  } else {
+    snprintf(freqBuf, sizeof(freqBuf), "%.2f Hz", selFreq);
+  }
+  canvas.setTextDatum(top_right);
+  canvas.setFont(&fonts::Font2);
+  canvas.setTextColor(COLOR_GREEN, COLOR_TOPBAR);
+  canvas.drawString(freqBuf, 226, 34);
+
+  char metaBuf[28];
+  snprintf(metaBuf, sizeof(metaBuf), "MIDI %d  T:%.2fms", (int)selMidi, periodMs);
+  canvas.setTextDatum(bottom_right);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(COLOR_SUBTEXT, COLOR_TOPBAR);
+  canvas.drawString(metaBuf, 226, 65);
+
+  // Octave selector bar (y = 73..95)
+  canvas.fillRoundRect(6, 73, 40, 22, 5, COLOR_HEX_FILL);
+  canvas.drawRoundRect(6, 73, 40, 22, 5, (noteChartOctave > 0) ? COLOR_ACCENT : COLOR_HEX_BORDER);
+  canvas.fillRoundRect(50, 73, 140, 22, 5, COLOR_TOPBAR);
+  canvas.drawRoundRect(50, 73, 140, 22, 5, COLOR_HEX_BORDER);
+  canvas.fillRoundRect(194, 73, 40, 22, 5, COLOR_HEX_FILL);
+  canvas.drawRoundRect(194, 73, 40, 22, 5, (noteChartOctave < 8) ? COLOR_ACCENT : COLOR_HEX_BORDER);
+
+  canvas.setTextDatum(middle_center);
+  canvas.setFont(&fonts::Font2);
+  canvas.setTextColor((noteChartOctave > 0) ? COLOR_ACCENT : COLOR_SUBTEXT, COLOR_HEX_FILL);
+  canvas.drawString("<", 26, 84);
+  canvas.setTextColor((noteChartOctave < 8) ? COLOR_ACCENT : COLOR_SUBTEXT, COLOR_HEX_FILL);
+  canvas.drawString(">", 214, 84);
+
+  char octBuf[28];
+  snprintf(octBuf, sizeof(octBuf), "OCTAVE %u (C%u..B%u)",
+           (unsigned)noteChartOctave, (unsigned)noteChartOctave, (unsigned)noteChartOctave);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(COLOR_TEXT, COLOR_TOPBAR);
+  canvas.drawString(octBuf, 120, 84);
+
+  // 2x6 chromatic note table grid (y = 99..236)
+  for (uint8_t idx = 0; idx < 12; idx++) {
+    uint8_t col = idx / 6;
+    uint8_t row = idx % 6;
+    int16_t cx  = (col == 0) ? 6 : 123;
+    int16_t cy  = (int16_t)(99 + row * 23);
+    bool isSel  = (idx == noteChartSelected);
+    bool sharp  = NOTE_CHART_IS_SHARP[idx];
+
+    uint16_t fillCol = isSel ? COLOR_HEX_ACTIVE : (sharp ? 0x0884 : COLOR_TOPBAR);
+    uint16_t bordCol = isSel ? COLOR_ACCENT : (sharp ? 0x39E7 : COLOR_HEX_BORDER);
+    canvas.fillRoundRect(cx, cy, 111, 21, 4, fillCol);
+    canvas.drawRoundRect(cx, cy, 111, 21, 4, bordCol);
+
+    if (sharp) {
+      canvas.fillCircle(cx + 6, cy + 10, 2, COLOR_WARN);
+    }
+
+    char nName[8];
+    snprintf(nName, sizeof(nName), "%s%u", NOTE_CHART_NAMES[idx], (unsigned)noteChartOctave);
+    canvas.setTextDatum(middle_left);
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextColor(isSel ? COLOR_TEXT : (sharp ? COLOR_WARN : COLOR_ACCENT), fillCol);
+    canvas.drawString(nName, cx + (sharp ? 11 : 6), cy + 10);
+
+    double f = calcNoteChartFreqHz(noteChartOctave, idx);
+    char fTxt[14];
+    if (f >= 1000.0) {
+      snprintf(fTxt, sizeof(fTxt), "%.1fHz", f);
+    } else {
+      snprintf(fTxt, sizeof(fTxt), "%.2fHz", f);
+    }
+    canvas.setTextDatum(middle_right);
+    canvas.setTextColor(isSel ? COLOR_GREEN : COLOR_TEXT, fillCol);
+    canvas.drawString(fTxt, cx + 106, cy + 10);
+  }
+}
+
+// ============================================================================
+// 7.11H. PCB TRACE WIDTH CALCULATOR (SCREEN_PCB_TRACE: IPC-2221)
+// ============================================================================
+
+const int16_t PCB_CUR_MIN_TENTHS = 1;    // 0.1 A
+const int16_t PCB_CUR_MAX_TENTHS = 300;  // 30.0 A
+const int16_t PCB_CUR_STEPS[4]   = {1, 5, 10, 50};
+const char*   PCB_CUR_STEP_LBL[4] = {"0.1A", "0.5A", "1.0A", "5.0A"};
+const uint8_t PCB_DT_STEPS[3]    = {1, 5, 10};
+const float   PCB_COPPER_OZ[6]   = {0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f};
+const float   PCB_COPPER_UM[6]   = {17.5f, 35.0f, 52.5f, 70.0f, 105.0f, 140.0f};
+
+int16_t pcbCurrentTenthsA = 10;    // 1.0 A
+uint8_t pcbCurrentStepIdx = 1;     // 0.5 A
+uint8_t pcbTempRiseC      = 10;    // 10 C
+uint8_t pcbTempStepIdx    = 1;     // 5 C
+uint8_t pcbCopperIdx      = 1;     // 1.0 oz (35 um)
+bool    pcbInternalLayer  = false; // false = External (k=0.048), true = Internal (k=0.024)
+
+void drawPcbTraceScreen() {
+  canvas.fillScreen(COLOR_BG);
+  drawTopStatusBar();
+  drawTopLeftCloseIcon();
+
+  // Top-right EXT / INT layer toggle button
+  uint16_t layerCol = pcbInternalLayer ? COLOR_WARN : COLOR_ACCENT;
+  canvas.fillRoundRect(200, 2, 36, 24, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(200, 2, 36, 24, 6, layerCol);
+  canvas.setTextDatum(middle_center);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(layerCol, COLOR_HEX_FILL);
+  canvas.drawString(pcbInternalLayer ? "INT" : "EXT", 218, 14);
+
+  // IPC-2221 trace width computation
+  double curA     = (double)pcbCurrentTenthsA / 10.0;
+  double dT       = (double)pcbTempRiseC;
+  double oz       = (double)PCB_COPPER_OZ[pcbCopperIdx];
+  double um       = (double)PCB_COPPER_UM[pcbCopperIdx];
+  double k        = pcbInternalLayer ? 0.024 : 0.048;
+  double areaMil2 = pow(curA / (k * pow(dT, 0.44)), 1.0 / 0.725);
+  double widthMil = areaMil2 / (1.378 * oz);
+  double widthMm  = widthMil * 0.0254;
+
+  // Copper resistance & voltage drop over 10 cm trace at (25 + dT) C
+  double areaM2   = (widthMm * 1e-3) * (um * 1e-6);
+  double rhoTemp  = 1.724e-8 * (1.0 + 0.00393 * ((25.0 + dT) - 20.0));
+  double r10cm    = (areaM2 > 0.0) ? ((rhoTemp * 0.1) / areaM2) : 0.0;
+  double vDrop    = r10cm * curA;
+
+  // Top result card (y = 31..107, height 76)
+  canvas.fillRoundRect(6, 31, 228, 76, 6, COLOR_TOPBAR);
+  canvas.drawRoundRect(6, 31, 228, 76, 6, COLOR_GREEN);
+
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextDatum(top_left);
+  canvas.setTextColor(layerCol, COLOR_TOPBAR);
+  canvas.drawString(pcbInternalLayer ? "IPC-2221 Internal" : "IPC-2221 External", 14, 36);
+
+  char areaBuf[20];
+  snprintf(areaBuf, sizeof(areaBuf), "A:%.1f mil2", areaMil2);
+  canvas.setTextDatum(top_right);
+  canvas.setTextColor(COLOR_SUBTEXT, COLOR_TOPBAR);
+  canvas.drawString(areaBuf, 226, 36);
+
+  // Scaled visual copper cross-section bar on left
+  int16_t barW = (int16_t)(widthMm * 14.0);
+  if (barW < 6)  barW = 6;
+  if (barW > 74) barW = 74;
+  int16_t barH = (int16_t)(3 + pcbCopperIdx * 2);
+  if (barH > 13) barH = 13;
+  canvas.fillRect(14, 72, 76, 8, 0x1324); // FR-4 green substrate
+  canvas.fillRect(14 + (76 - barW) / 2, 72 - barH, barW, barH, COLOR_WARN); // Copper trace
+
+  // Primary mm & mil width readout on right
+  char mmBuf[20];
+  char milBuf[20];
+  if (widthMm >= 10.0) {
+    snprintf(mmBuf, sizeof(mmBuf), "%.1f mm", widthMm);
+  } else {
+    snprintf(mmBuf, sizeof(mmBuf), "%.2f mm", widthMm);
+  }
+  snprintf(milBuf, sizeof(milBuf), "%.1f mil", widthMil);
+
+  canvas.setFont(&fonts::Font4);
+  canvas.setTextDatum(middle_right);
+  canvas.setTextColor(COLOR_GREEN, COLOR_TOPBAR);
+  canvas.drawString(mmBuf, 226, 60);
+
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextDatum(middle_right);
+  canvas.setTextColor(COLOR_ACCENT, COLOR_TOPBAR);
+  canvas.drawString(milBuf, 226, 81);
+
+  char resBuf[26];
+  char vdBuf[22];
+  snprintf(resBuf, sizeof(resBuf), "R10cm:%.3f Ohm", r10cm);
+  snprintf(vdBuf, sizeof(vdBuf), "dV:%.2fV", vDrop);
+  canvas.setTextDatum(bottom_left);
+  canvas.setTextColor(COLOR_TEXT, COLOR_TOPBAR);
+  canvas.drawString(resBuf, 14, 102);
+  canvas.setTextDatum(bottom_right);
+  canvas.setTextColor(COLOR_WARN, COLOR_TOPBAR);
+  canvas.drawString(vdBuf, 226, 102);
+
+  // 3 SpinBoxes: Current I (y=112), Temp rise dT (y=154), Copper thickness (y=196)
+  char iTop[26], iVal[16];
+  snprintf(iTop, sizeof(iTop), "Current I  +/-%s", PCB_CUR_STEP_LBL[pcbCurrentStepIdx]);
+  snprintf(iVal, sizeof(iVal), "%.1f A", curA);
+  drawVdivSpinBox(112, iTop, iVal, COLOR_WARN, COLOR_WARN);
+
+  char dtTop[26], dtVal[16];
+  snprintf(dtTop, sizeof(dtTop), "Temp rise  +/-%uC", (unsigned)PCB_DT_STEPS[pcbTempStepIdx]);
+  snprintf(dtVal, sizeof(dtVal), "+%u C", (unsigned)pcbTempRiseC);
+  drawVdivSpinBox(154, dtTop, dtVal, COLOR_ACCENT, COLOR_ACCENT);
+
+  char cuTop[28], cuVal[20];
+  snprintf(cuTop, sizeof(cuTop), "Copper [%s]", pcbInternalLayer ? "INT" : "EXT");
+  snprintf(cuVal, sizeof(cuVal), "%.1foz (%.0fum)", PCB_COPPER_OZ[pcbCopperIdx], PCB_COPPER_UM[pcbCopperIdx]);
+  drawVdivSpinBox(196, cuTop, cuVal, COLOR_GREEN, COLOR_GREEN);
+}
+
+// ============================================================================
+// 7.11I. WI-FI SDR RECEIVER (SCREEN_WIFI_SDR: 2.4 GHz SPECTRUM + WATERFALL)
+// ============================================================================
+
+#define WIFI_SDR_CHANNELS      13
+#define WIFI_SDR_BINS          52
+#define WIFI_SDR_WF_ROWS       48
+#define WIFI_SDR_HOP_MS        65UL
+#define WIFI_SDR_LOCK_MS       85UL
+
+portMUX_TYPE wifiSdrMux = portMUX_INITIALIZER_UNLOCKED;
+volatile int32_t  wifiSdrIsrRssiSum   = 0;
+volatile int8_t   wifiSdrIsrRssiMax   = -100;
+volatile uint32_t wifiSdrIsrMgmt      = 0;
+volatile uint32_t wifiSdrIsrData      = 0;
+volatile uint32_t wifiSdrIsrCtrl      = 0;
+volatile uint32_t wifiSdrIsrTotal     = 0;
+
+bool     wifiSdrWasConnected          = false;
+bool     wifiSdrLockMode              = false; // false = SCAN (CH1..13), true = LOCK (tuned CH)
+bool     wifiSdrAudioDemod            = false; // Optional RSSI-to-pitch audio feedback (DLDO1 gated)
+uint8_t  wifiSdrTuneChan              = 6;     // Tuned center channel (1..13)
+uint8_t  wifiSdrScanChan              = 1;     // Active sweep channel (1..13)
+uint32_t wifiSdrLastStepMs            = 0;
+int8_t   wifiSdrChanDbm[WIFI_SDR_CHANNELS];
+int8_t   wifiSdrPeakDbm[WIFI_SDR_CHANNELS];
+uint8_t  wifiSdrSpecBins[WIFI_SDR_BINS];
+uint8_t  wifiSdrPeakBins[WIFI_SDR_BINS];
+uint8_t  wifiSdrWaterfall[WIFI_SDR_WF_ROWS][WIFI_SDR_BINS];
+uint16_t wifiSdrPktRate               = 0;
+uint16_t wifiSdrDispMgmt              = 0;
+uint16_t wifiSdrDispData              = 0;
+uint16_t wifiSdrDispCtrl              = 0;
+int8_t   wifiSdrNoiseFloor            = -96;
+
+uint16_t wifiSdrChanToMhz(uint8_t ch) {
+  if (ch < 1) ch = 1;
+  if (ch > 13) ch = 13;
+  return (uint16_t)(2407U + (uint16_t)ch * 5U);
+}
+
+uint8_t wifiSdrDbmToBin(int16_t dbm) {
+  if (dbm <= -100) return 0;
+  if (dbm >= -25)  return 255;
+  return (uint8_t)(((int32_t)(dbm + 100) * 255L) / 75L);
+}
+
+void IRAM_ATTR wifiSdrPromiscuousCb(void* buf, wifi_promiscuous_pkt_type_t type) {
+  if (buf == nullptr) return;
+  const wifi_promiscuous_pkt_t* pkt = (const wifi_promiscuous_pkt_t*)buf;
+  int8_t rssi = pkt->rx_ctrl.rssi;
+  if (rssi < -100) rssi = -100;
+  if (rssi > -15)  rssi = -15;
+
+  portENTER_CRITICAL_ISR(&wifiSdrMux);
+  wifiSdrIsrTotal++;
+  wifiSdrIsrRssiSum += rssi;
+  if (rssi > wifiSdrIsrRssiMax) wifiSdrIsrRssiMax = rssi;
+  if (type == WIFI_PKT_MGMT)      wifiSdrIsrMgmt++;
+  else if (type == WIFI_PKT_DATA) wifiSdrIsrData++;
+  else if (type == WIFI_PKT_CTRL) wifiSdrIsrCtrl++;
+  portEXIT_CRITICAL_ISR(&wifiSdrMux);
+}
+
+void rebuildWifiSdrSpectrumAndWaterfall() {
+  // Interpolate 13 channel power readings onto 52 bins (2407..2477 MHz) using 20 MHz OFDM mask
+  for (uint8_t b = 0; b < WIFI_SDR_BINS; b++) {
+    float freqMhz = 2407.0f + ((float)b / (float)(WIFI_SDR_BINS - 1)) * 70.0f;
+    float bestDbm = -98.0f;
+    for (uint8_t ch = 1; ch <= WIFI_SDR_CHANNELS; ch++) {
+      float chFreq = (float)wifiSdrChanToMhz(ch);
+      float df = fabsf(freqMhz - chFreq);
+      float pwr = (float)wifiSdrChanDbm[ch - 1];
+      float atten = 45.0f;
+      if (df <= 8.5f) {
+        atten = (df / 8.5f) * 3.0f;
+      } else if (df <= 11.5f) {
+        atten = 3.0f + ((df - 8.5f) / 3.0f) * 18.0f;
+      } else if (df <= 18.0f) {
+        atten = 21.0f + ((df - 11.5f) / 6.5f) * 24.0f;
+      }
+      float contrib = pwr - atten;
+      if (contrib > bestDbm) bestDbm = contrib;
+    }
+    uint8_t lvl = wifiSdrDbmToBin((int16_t)bestDbm);
+    wifiSdrSpecBins[b] = lvl;
+    if (lvl > wifiSdrPeakBins[b]) {
+      wifiSdrPeakBins[b] = lvl;
+    }
+  }
+
+  // Shift waterfall down by 1 row and write latest spectrum at row 0
+  memmove(&wifiSdrWaterfall[1][0], &wifiSdrWaterfall[0][0],
+          (size_t)(WIFI_SDR_WF_ROWS - 1) * WIFI_SDR_BINS);
+  memcpy(&wifiSdrWaterfall[0][0], wifiSdrSpecBins, WIFI_SDR_BINS);
+}
+
+void resetWifiSdrPeaks() {
+  for (uint8_t i = 0; i < WIFI_SDR_CHANNELS; i++) {
+    wifiSdrPeakDbm[i] = wifiSdrChanDbm[i];
+  }
+  memcpy(wifiSdrPeakBins, wifiSdrSpecBins, sizeof(wifiSdrPeakBins));
+  wifiSdrDispMgmt = 0;
+  wifiSdrDispData = 0;
+  wifiSdrDispCtrl = 0;
+}
+
+void startWifiSdr() {
+  if (!settingWifiEnabled) {
+    wifiSdrActive = false;
+    return;
+  }
+  if (wifiJamActive) {
+    stopWifiJamDetect();
+  }
+  releaseBleRadioForWifi();
+  wifiBgScanning = false;
+  WiFi.scanDelete();
+  wifiSdrWasConnected = (WiFi.status() == WL_CONNECTED);
+  WiFi.mode(WIFI_STA);
+  if (wifiSdrWasConnected) {
+    WiFi.disconnect(false);
+  }
+
+  for (uint8_t i = 0; i < WIFI_SDR_CHANNELS; i++) {
+    wifiSdrChanDbm[i] = -98;
+    wifiSdrPeakDbm[i] = -98;
+  }
+  memset(wifiSdrSpecBins, 0, sizeof(wifiSdrSpecBins));
+  memset(wifiSdrPeakBins, 0, sizeof(wifiSdrPeakBins));
+  memset(wifiSdrWaterfall, 0, sizeof(wifiSdrWaterfall));
+  wifiSdrPktRate  = 0;
+  wifiSdrDispMgmt = 0;
+  wifiSdrDispData = 0;
+  wifiSdrDispCtrl = 0;
+  wifiSdrAudioDemod = false;
+
+  portENTER_CRITICAL(&wifiSdrMux);
+  wifiSdrIsrRssiSum = 0;
+  wifiSdrIsrRssiMax = -100;
+  wifiSdrIsrMgmt    = 0;
+  wifiSdrIsrData    = 0;
+  wifiSdrIsrCtrl    = 0;
+  wifiSdrIsrTotal   = 0;
+  portEXIT_CRITICAL(&wifiSdrMux);
+
+  wifi_promiscuous_filter_t filt;
+  filt.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT |
+                     WIFI_PROMIS_FILTER_MASK_CTRL |
+                     WIFI_PROMIS_FILTER_MASK_DATA;
+  esp_wifi_set_promiscuous_filter(&filt);
+  esp_wifi_set_promiscuous_rx_cb(&wifiSdrPromiscuousCb);
+  esp_wifi_set_promiscuous(true);
+
+  wifiSdrScanChan = wifiSdrLockMode ? wifiSdrTuneChan : 1;
+  esp_wifi_set_channel(wifiSdrScanChan, WIFI_SECOND_CHAN_NONE);
+  wifiSdrLastStepMs = millis();
+  wifiSdrActive = true;
+}
+
+void stopWifiSdr() {
+  if (wifiSdrAudioDemod) {
+    wifiSdrAudioDemod = false;
+    stopCwToneAudio();
+  }
+  if (!wifiSdrActive) return;
+  esp_wifi_set_promiscuous(false);
+  esp_wifi_set_promiscuous_rx_cb(nullptr);
+  wifiSdrActive = false;
+  if (wifiSdrWasConnected && settingWifiEnabled) {
+    WiFi.reconnect();
+  }
+  wifiSdrWasConnected = false;
+}
+
+void updateWifiSdr() {
+  if (!wifiSdrActive || !settingWifiEnabled) return;
+  uint32_t now = millis();
+  uint32_t dwellMs = wifiSdrLockMode ? WIFI_SDR_LOCK_MS : WIFI_SDR_HOP_MS;
+  if (now - wifiSdrLastStepMs < dwellMs) return;
+  uint32_t dtMs = now - wifiSdrLastStepMs;
+  if (dtMs == 0) dtMs = 1;
+  wifiSdrLastStepMs = now;
+
+  int32_t rssiSum;
+  int8_t  rssiMax;
+  uint32_t cMgmt, cData, cCtrl, cTot;
+  portENTER_CRITICAL(&wifiSdrMux);
+  rssiSum = wifiSdrIsrRssiSum;
+  rssiMax = wifiSdrIsrRssiMax;
+  cMgmt   = wifiSdrIsrMgmt;
+  cData   = wifiSdrIsrData;
+  cCtrl   = wifiSdrIsrCtrl;
+  cTot    = wifiSdrIsrTotal;
+  wifiSdrIsrRssiSum = 0;
+  wifiSdrIsrRssiMax = -100;
+  wifiSdrIsrMgmt    = 0;
+  wifiSdrIsrData    = 0;
+  wifiSdrIsrCtrl    = 0;
+  wifiSdrIsrTotal   = 0;
+  portEXIT_CRITICAL(&wifiSdrMux);
+
+  uint8_t idx = (uint8_t)(wifiSdrScanChan - 1);
+  if (idx < WIFI_SDR_CHANNELS) {
+    int8_t measDbm = -98;
+    if (cTot > 0) {
+      int32_t avgDbm = rssiSum / (int32_t)cTot;
+      // Blend average and peak RSSI for crisp RF envelope visibility
+      int32_t blended = (avgDbm * 2 + (int32_t)rssiMax) / 3;
+      if (blended < -98) blended = -98;
+      if (blended > -20) blended = -20;
+      measDbm = (int8_t)blended;
+    } else {
+      // Gentle decay toward noise floor when channel is idle
+      int16_t decayed = (int16_t)wifiSdrChanDbm[idx] - 4;
+      measDbm = (decayed < -98) ? -98 : (int8_t)decayed;
+    }
+    wifiSdrChanDbm[idx] = measDbm;
+    if (measDbm > wifiSdrPeakDbm[idx]) {
+      wifiSdrPeakDbm[idx] = measDbm;
+    }
+  }
+
+  // Update telemetry counters when measuring the tuned channel (or in LOCK mode)
+  if (wifiSdrLockMode || wifiSdrScanChan == wifiSdrTuneChan) {
+    uint32_t pps = (cTot * 1000UL) / dtMs;
+    if (pps > 9999UL) pps = 9999UL;
+    wifiSdrPktRate  = (uint16_t)pps;
+    wifiSdrDispMgmt = (uint16_t)((cMgmt * 1000UL) / dtMs);
+    wifiSdrDispData = (uint16_t)((cData * 1000UL) / dtMs);
+    wifiSdrDispCtrl = (uint16_t)((cCtrl * 1000UL) / dtMs);
+
+    if (wifiSdrAudioDemod) {
+      int8_t tunedRssi = wifiSdrChanDbm[wifiSdrTuneChan - 1];
+      if (cTot > 0 && tunedRssi > -92) {
+        float pitchHz = 280.0f + (float)(tunedRssi + 95) * 24.0f;
+        if (pitchHz < 260.0f) pitchHz = 260.0f;
+        if (pitchHz > 2400.0f) pitchHz = 2400.0f;
+        startCwToneAudio(pitchHz, 0.22f);
+        cwToneGateOn = true;
+      } else {
+        cwToneGateOn = false;
+      }
+    }
+  }
+
+  // Estimate noise floor from quietest channel
+  int8_t minDbm = -20;
+  for (uint8_t i = 0; i < WIFI_SDR_CHANNELS; i++) {
+    if (wifiSdrChanDbm[i] < minDbm) minDbm = wifiSdrChanDbm[i];
+  }
+  wifiSdrNoiseFloor = minDbm;
+
+  // Hop to next channel in SCAN mode, or stay on tuned channel in LOCK mode
+  if (wifiSdrLockMode) {
+    wifiSdrScanChan = wifiSdrTuneChan;
+    rebuildWifiSdrSpectrumAndWaterfall();
+    if (blState != BL_STATE_OFF) renderCurrentScreen();
+  } else {
+    wifiSdrScanChan = (uint8_t)((wifiSdrScanChan % WIFI_SDR_CHANNELS) + 1);
+    esp_wifi_set_channel(wifiSdrScanChan, WIFI_SECOND_CHAN_NONE);
+    // Push waterfall and refresh UI every 2 hops (~8 Hz) for smooth scrolling
+    if ((wifiSdrScanChan & 0x01) == 1) {
+      rebuildWifiSdrSpectrumAndWaterfall();
+      if (blState != BL_STATE_OFF) renderCurrentScreen();
+    }
+  }
+}
+
+void drawWifiSdrScreen() {
+  canvas.fillScreen(COLOR_BG);
+  drawTopStatusBar();
+  drawTopLeftCloseIcon();
+
+  // Top-right SCAN / LOCK badge
+  uint16_t modeCol = wifiSdrLockMode ? COLOR_WARN : COLOR_ACCENT;
+  canvas.fillRoundRect(200, 2, 36, 24, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(200, 2, 36, 24, 6, modeCol);
+  canvas.setTextDatum(middle_center);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(modeCol, COLOR_HEX_FILL);
+  canvas.drawString(wifiSdrLockMode ? "LOCK" : "SCAN", 218, 14);
+
+  if (!settingWifiEnabled) {
+    canvas.fillRoundRect(10, 82, 220, 76, 8, COLOR_TOPBAR);
+    canvas.drawRoundRect(10, 82, 220, 76, 8, COLOR_WARN);
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(COLOR_WARN, COLOR_TOPBAR);
+    canvas.drawString("Wi-Fi disabled", 120, 108);
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_TOPBAR);
+    canvas.drawString("Enable in Settings -> Wi-Fi power", 120, 134);
+    return;
+  }
+
+  // RF Tuner header strip (y = 30..53)
+  uint16_t tuneMhz = wifiSdrChanToMhz(wifiSdrTuneChan);
+  int8_t   tuneDbm = wifiSdrChanDbm[wifiSdrTuneChan - 1];
+  canvas.fillRoundRect(6, 30, 228, 23, 5, COLOR_TOPBAR);
+  canvas.drawRoundRect(6, 30, 228, 23, 5, COLOR_HEX_BORDER);
+
+  char freqStr[20];
+  snprintf(freqStr, sizeof(freqStr), "%uMHz CH%02u", (unsigned)tuneMhz, (unsigned)wifiSdrTuneChan);
+  canvas.setTextDatum(middle_left);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(COLOR_ACCENT, COLOR_TOPBAR);
+  canvas.drawString(freqStr, 12, 41);
+
+  char rssiStr[24];
+  snprintf(rssiStr, sizeof(rssiStr), "%ddBm %up/s", (int)tuneDbm, (unsigned)wifiSdrPktRate);
+  uint16_t rssiCol = (tuneDbm >= -60) ? COLOR_RED : ((tuneDbm >= -78) ? COLOR_WARN : COLOR_GREEN);
+  canvas.setTextDatum(middle_right);
+  canvas.setTextColor(rssiCol, COLOR_TOPBAR);
+  canvas.drawString(rssiStr, 228, 41);
+
+  // Spectrum plot (x = 6..234, y = 56..117, width 228, height 61)
+  const int16_t spX = 6;
+  const int16_t spY = 56;
+  const int16_t spW = 228;
+  const int16_t spH = 61;
+  canvas.fillRect(spX, spY, spW, spH, 0x0022);
+  canvas.drawRect(spX, spY, spW, spH, COLOR_HEX_BORDER);
+
+  // Horizontal dBm reference grid lines (-40, -60, -80 dBm)
+  for (uint8_t g = 1; g <= 3; g++) {
+    int16_t gy = spY + (spH * g) / 4;
+    canvas.drawFastHLine(spX + 1, gy, spW - 2, 0x10A4);
+  }
+
+  // Spectrum bars + peak-hold envelope across 52 bins
+  int16_t prevPx = -1, prevPy = -1;
+  for (uint8_t b = 0; b < WIFI_SDR_BINS; b++) {
+    int16_t bx = spX + 2 + ((int16_t)b * (spW - 4)) / WIFI_SDR_BINS;
+    int16_t bw = ((spW - 4) / WIFI_SDR_BINS);
+    if (bw < 3) bw = 3;
+
+    uint8_t v = wifiSdrSpecBins[b];
+    int16_t barH = ((int16_t)v * (spH - 4)) / 255;
+    if (barH > 0) {
+      uint8_t lutIdx = (uint8_t)(v >> 3);
+      if (lutIdx > 31) lutIdx = 31;
+      canvas.fillRect(bx, spY + spH - 2 - barH, bw, barH, SPEC_COLOR_LUT[lutIdx]);
+    }
+
+    uint8_t pk = wifiSdrPeakBins[b];
+    int16_t py = spY + spH - 2 - (((int16_t)pk * (spH - 4)) / 255);
+    int16_t px = bx + bw / 2;
+    if (prevPx >= 0) {
+      canvas.drawLine(prevPx, prevPy, px, py, COLOR_TEXT);
+    }
+    prevPx = px;
+    prevPy = py;
+  }
+
+  // Tuned center channel cursor needle
+  int16_t tuneX = spX + 4 + (((int16_t)(wifiSdrTuneChan - 1) * (spW - 8)) / (WIFI_SDR_CHANNELS - 1));
+  canvas.drawFastVLine(tuneX, spY + 1, spH - 2, COLOR_WARN);
+
+  // Frequency ruler (y = 119..127)
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
+  canvas.setTextDatum(top_left);
+  canvas.drawString("2412", 8, 119);
+  canvas.setTextDatum(top_center);
+  canvas.drawString("2437", 120, 119);
+  canvas.setTextDatum(top_right);
+  canvas.drawString("2472MHz", 234, 119);
+
+  // Scrolling SDR Waterfall spectrogram (x = 6..234, y = 129..187, 48 rows -> 58px)
+  const int16_t wfX = 6;
+  const int16_t wfY = 129;
+  const int16_t wfW = 228;
+  const int16_t wfH = 58;
+  canvas.fillRect(wfX, wfY, wfW, wfH, 0x0022);
+  for (uint8_t r = 0; r < WIFI_SDR_WF_ROWS; r++) {
+    int16_t ry = wfY + 1 + ((int16_t)r * (wfH - 2)) / WIFI_SDR_WF_ROWS;
+    int16_t rh = 2;
+    if (ry + rh > wfY + wfH - 1) rh = (wfY + wfH - 1) - ry;
+    if (rh <= 0) continue;
+    for (uint8_t b = 0; b < WIFI_SDR_BINS; b++) {
+      uint8_t cIdx = (uint8_t)(wifiSdrWaterfall[r][b] >> 3);
+      if (cIdx > 31) cIdx = 31;
+      int16_t bx = wfX + 2 + ((int16_t)b * (wfW - 4)) / WIFI_SDR_BINS;
+      canvas.fillRect(bx, ry, 5, rh, SPEC_COLOR_LUT[cIdx]);
+    }
+  }
+  canvas.drawRect(wfX, wfY, wfW, wfH, COLOR_HEX_BORDER);
+  canvas.drawFastVLine(tuneX, wfY + 1, wfH - 2, COLOR_WARN);
+
+  // Frame counters + Noise floor line (y = 190..204)
+  char statBuf[38];
+  snprintf(statBuf, sizeof(statBuf), "M:%u D:%u C:%u  NF:%ddBm",
+           (unsigned)wifiSdrDispMgmt, (unsigned)wifiSdrDispData,
+           (unsigned)wifiSdrDispCtrl, (int)wifiSdrNoiseFloor);
+  canvas.setTextDatum(middle_center);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
+  canvas.drawString(statBuf, 120, 197);
+
+  // Bottom control bar (y = 209..236)
+  canvas.fillRoundRect(6, 209, 56, 27, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(6, 209, 56, 27, 6, COLOR_ACCENT);
+  canvas.setTextColor(COLOR_ACCENT, COLOR_HEX_FILL);
+  canvas.drawString("< CH", 34, 222);
+
+  canvas.fillRoundRect(66, 209, 60, 27, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(66, 209, 60, 27, 6, COLOR_HEX_BORDER);
+  canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
+  canvas.drawString("PK RST", 96, 222);
+
+  uint16_t audCol = wifiSdrAudioDemod ? COLOR_GREEN : COLOR_SUBTEXT;
+  canvas.fillRoundRect(130, 209, 46, 27, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(130, 209, 46, 27, 6, audCol);
+  canvas.setTextColor(audCol, COLOR_HEX_FILL);
+  canvas.drawString(wifiSdrAudioDemod ? "AUD+" : "AUD", 153, 222);
+
+  canvas.fillRoundRect(180, 209, 54, 27, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(180, 209, 54, 27, 6, COLOR_ACCENT);
+  canvas.setTextColor(COLOR_ACCENT, COLOR_HEX_FILL);
+  canvas.drawString("CH >", 207, 222);
+}
+
+// ============================================================================
+// 7.11B. WI-FI CSI MOTION DETECTOR (PROMISCUOUS OPTIMIZED / STA + BASELINE)
+// ============================================================================
+#define WIFI_CSI_SUBCARRIERS         52
+#define WIFI_CSI_RAW_MAX             128
+#define WIFI_CSI_HISTORY_LEN         88
+#define WIFI_CSI_CALIB_FRAMES        10
+#define WIFI_CSI_PROMISC_CALIB_FRAMES 6
+#define WIFI_CSI_STEP_MS             80UL
+#define WIFI_CSI_STA_PROBE_MS        120UL
+#define WIFI_CSI_PROMISC_MIN_ISR_US  40000LL
+#define WIFI_CSI_PROMISC_HUNT_MS     750UL
+#define WIFI_CSI_CALIB_MAX_MS        2200UL
+#define WIFI_CSI_PROMISC_REDRAW_MS   180UL
+
+enum WifiCsiMode : uint8_t {
+  WIFI_CSI_MODE_PROMISC = 0,
+  WIFI_CSI_MODE_STA     = 1
+};
+
+portMUX_TYPE wifiCsiMux               = portMUX_INITIALIZER_UNLOCKED;
+volatile bool wifiCsiIsrReady         = false;
+volatile uint16_t wifiCsiIsrLen       = 0;
+volatile int8_t wifiCsiIsrRssi        = -90;
+volatile uint8_t wifiCsiIsrChan       = 6;
+volatile uint32_t wifiCsiIsrPktCount  = 0;
+volatile int64_t wifiCsiLastIsrUs     = 0;
+int8_t wifiCsiIsrBuf[WIFI_CSI_RAW_MAX];
+
+WifiCsiMode wifiCsiMode               = WIFI_CSI_MODE_PROMISC;
+bool     wifiCsiHwOk                  = true;
+bool     wifiCsiWasConnected          = false;
+uint8_t  wifiCsiChannel               = 6;
+int8_t   wifiCsiRssiDbm               = -90;
+uint16_t wifiCsiPktRate               = 0;
+uint32_t wifiCsiLastStepMs            = 0;
+uint32_t wifiCsiLastPktMs             = 0;
+uint32_t wifiCsiLastProbeMs           = 0;
+uint32_t wifiCsiCalibStartMs          = 0;
+uint32_t wifiCsiLastDrawMs            = 0;
+bool     wifiCsiCalibrating           = true;
+uint8_t  wifiCsiCalibCount            = 0;
+uint16_t wifiCsiBaselineCount         = 1;
+float    wifiCsiCurrentAmp[WIFI_CSI_SUBCARRIERS];
+float    wifiCsiBaselineAmp[WIFI_CSI_SUBCARRIERS];
+float    wifiCsiCalibAccum[WIFI_CSI_SUBCARRIERS];
+float    wifiCsiCalibNoiseAccum       = 0.0f;
+float    wifiCsiBaselineNoise         = 4.5f;
+float    wifiCsiMotionDelta           = 0.0f;
+float    wifiCsiMotionThreshold       = 21.0f;
+bool     wifiCsiMotionDetected        = false;
+uint8_t  wifiCsiMotionHoldTicks       = 0;
+uint16_t wifiCsiMotionEvents          = 0;
+uint8_t  wifiCsiHistory[WIFI_CSI_HISTORY_LEN];
+WiFiUDP  wifiCsiProbeUdp;
+
+void IRAM_ATTR wifiCsiRxCallback(void* ctx, wifi_csi_info_t* info) {
+  (void)ctx;
+  if (!info || !info->buf || info->len < 16) return;
+  wifiCsiIsrPktCount++;
+  // Fast exit without spinlock when previous frame is still unconsumed (prevents 80 MHz Promiscuous starvation)
+  if (wifiCsiIsrReady) return;
+  if (wifiCsiMode == WIFI_CSI_MODE_PROMISC) {
+    int64_t nowUs = esp_timer_get_time();
+    if ((nowUs - wifiCsiLastIsrUs) < WIFI_CSI_PROMISC_MIN_ISR_US) return;
+    if (!wifiCsiCalibrating && info->rx_ctrl.rssi < -88) return;
+    wifiCsiLastIsrUs = nowUs;
+  }
+  uint16_t copyLen = (info->len > WIFI_CSI_RAW_MAX) ? WIFI_CSI_RAW_MAX : (uint16_t)info->len;
+  portENTER_CRITICAL_ISR(&wifiCsiMux);
+  memcpy(wifiCsiIsrBuf, info->buf, copyLen);
+  wifiCsiIsrLen   = copyLen;
+  wifiCsiIsrRssi  = (int8_t)info->rx_ctrl.rssi;
+  wifiCsiIsrChan  = (uint8_t)info->rx_ctrl.channel;
+  wifiCsiIsrReady = true;
+  portEXIT_CRITICAL_ISR(&wifiCsiMux);
+}
+
+void wifiCsiComputeSubcarrierAmp(const int8_t* rawBuf, uint16_t rawLen, float* outAmp) {
+  uint16_t totalComplex = rawLen / 2;
+  if (totalComplex == 0) {
+    for (uint8_t i = 0; i < WIFI_CSI_SUBCARRIERS; i++) outAmp[i] = 1.0f;
+    return;
+  }
+  uint8_t outIdx = 0;
+  float sum = 0.0f;
+  if (totalComplex >= 64) {
+    for (uint8_t k = 0; k < 64 && outIdx < WIFI_CSI_SUBCARRIERS; k++) {
+      if (k <= 5 || k == 32 || k >= 59) continue;
+      float ai = fabsf((float)rawBuf[k * 2]);
+      float ar = fabsf((float)rawBuf[k * 2 + 1]);
+      // Fast alpha-max-beta-min magnitude approximation (avoids 52 sqrtf calls at 80 MHz)
+      float mag = (ai > ar) ? (ai + 0.375f * ar) : (ar + 0.375f * ai);
+      outAmp[outIdx++] = mag;
+      sum += mag;
+    }
+  } else {
+    for (uint8_t k = 0; k < WIFI_CSI_SUBCARRIERS; k++) {
+      uint16_t src = k % totalComplex;
+      float ai = fabsf((float)rawBuf[src * 2]);
+      float ar = fabsf((float)rawBuf[src * 2 + 1]);
+      float mag = (ai > ar) ? (ai + 0.375f * ar) : (ar + 0.375f * ai);
+      outAmp[k] = mag;
+      sum += mag;
+    }
+    outIdx = WIFI_CSI_SUBCARRIERS;
+  }
+  float mean = (outIdx > 0) ? (sum / (float)outIdx) : 0.0f;
+  if (mean > 0.001f) {
+    float invMean = 1.0f / mean;
+    for (uint8_t i = 0; i < WIFI_CSI_SUBCARRIERS; i++) {
+      outAmp[i] *= invMean;
+    }
+  } else {
+    for (uint8_t i = 0; i < WIFI_CSI_SUBCARRIERS; i++) {
+      outAmp[i] = 1.0f;
+    }
+  }
+}
+
+float wifiCsiComputeDeviation(const float* curAmp, const float* baseAmp) {
+  float sumAbs = 0.0f;
+  float sumSq  = 0.0f;
+  for (uint8_t i = 0; i < WIFI_CSI_SUBCARRIERS; i++) {
+    float d = fabsf(curAmp[i] - baseAmp[i]);
+    sumAbs += d;
+    sumSq  += d * d;
+  }
+  float l1  = sumAbs / (float)WIFI_CSI_SUBCARRIERS;
+  float rms = sqrtf(sumSq / (float)WIFI_CSI_SUBCARRIERS);
+  float score = (l1 * 0.55f + rms * 0.45f) * 165.0f;
+  if (score < 0.0f) score = 0.0f;
+  if (score > 100.0f) score = 100.0f;
+  return score;
+}
+
+void wifiCsiStartBaselineCalibration() {
+  wifiCsiCalibrating     = true;
+  wifiCsiCalibCount      = 0;
+  wifiCsiCalibStartMs    = millis();
+  wifiCsiCalibNoiseAccum = 0.0f;
+  wifiCsiBaselineCount++;
+  for (uint8_t i = 0; i < WIFI_CSI_SUBCARRIERS; i++) {
+    wifiCsiCalibAccum[i] = 0.0f;
+  }
+  wifiCsiMotionDelta     = 0.0f;
+  wifiCsiMotionDetected  = false;
+  wifiCsiMotionHoldTicks = 0;
+}
+
+void startWifiCsi() {
+  if (!settingWifiEnabled) {
+    wifiCsiActive = false;
+    return;
+  }
+  if (wifiJamActive) {
+    stopWifiJamDetect();
+  }
+  if (wifiSdrActive) {
+    stopWifiSdr();
+  }
+  releaseBleRadioForWifi();
+  wifiBgScanning = false;
+  WiFi.scanDelete();
+
+  for (uint8_t i = 0; i < WIFI_CSI_SUBCARRIERS; i++) {
+    wifiCsiCurrentAmp[i]  = 1.0f;
+    wifiCsiBaselineAmp[i] = 1.0f;
+    wifiCsiCalibAccum[i]  = 0.0f;
+  }
+  memset(wifiCsiHistory, 0, sizeof(wifiCsiHistory));
+  wifiCsiCalibrating     = true;
+  wifiCsiCalibCount      = 0;
+  wifiCsiCalibNoiseAccum = 0.0f;
+  wifiCsiBaselineNoise   = 4.5f;
+  wifiCsiMotionThreshold = 21.0f;
+  wifiCsiMotionDelta     = 0.0f;
+  wifiCsiMotionDetected  = false;
+  wifiCsiMotionHoldTicks = 0;
+  wifiCsiMotionEvents    = 0;
+  wifiCsiPktRate         = 0;
+  wifiCsiRssiDbm         = -90;
+
+  portENTER_CRITICAL(&wifiCsiMux);
+  wifiCsiIsrReady    = false;
+  wifiCsiIsrLen      = 0;
+  wifiCsiIsrPktCount = 0;
+  wifiCsiLastIsrUs   = 0;
+  portEXIT_CRITICAL(&wifiCsiMux);
+
+  esp_wifi_set_csi(false);
+  esp_wifi_set_csi_rx_cb(nullptr, nullptr);
+
+  if (wifiCsiMode == WIFI_CSI_MODE_PROMISC) {
+    wifiCsiWasConnected = (WiFi.status() == WL_CONNECTED);
+    // Inherit active AP channel before disconnecting so Promiscuous locks onto traffic immediately
+    uint8_t curPrimary = 0;
+    wifi_second_chan_t curSecond = WIFI_SECOND_CHAN_NONE;
+    if (esp_wifi_get_channel(&curPrimary, &curSecond) == ESP_OK && curPrimary >= 1 && curPrimary <= 13) {
+      wifiCsiChannel = curPrimary;
+    }
+    WiFi.mode(WIFI_STA);
+    if (wifiCsiWasConnected) {
+      WiFi.disconnect(false);
+    }
+    wifi_promiscuous_filter_t filt;
+    filt.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
+    esp_wifi_set_promiscuous_filter(&filt);
+    // Do NOT register a promiscuous RX callback: CSI callback runs directly without per-frame CPU flood
+    esp_wifi_set_promiscuous_rx_cb(nullptr);
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(wifiCsiChannel, WIFI_SECOND_CHAN_NONE);
+  } else {
+    esp_wifi_set_promiscuous(false);
+    esp_wifi_set_promiscuous_rx_cb(nullptr);
+    WiFi.mode(WIFI_STA);
+    if (WiFi.status() != WL_CONNECTED && savedWifiCount > 0) {
+      WiFi.begin(savedWifiList[0].ssid, savedWifiList[0].pass);
+    }
+    wifiCsiProbeUdp.begin(33334);
+  }
+
+  // LLTF-only CSI (128 bytes max) eliminates HT-LTF/STBC overhead while supplying all 52 subcarriers
+  wifi_csi_config_t csiCfg;
+  memset(&csiCfg, 0, sizeof(csiCfg));
+  csiCfg.lltf_en           = true;
+  csiCfg.htltf_en          = false;
+  csiCfg.stbc_htltf2_en    = false;
+  csiCfg.ltf_merge_en      = false;
+  csiCfg.channel_filter_en = true;
+  csiCfg.manu_scale        = false;
+  csiCfg.shift             = 0;
+
+  esp_err_t cfgErr = esp_wifi_set_csi_config(&csiCfg);
+  esp_err_t cbErr  = esp_wifi_set_csi_rx_cb(&wifiCsiRxCallback, nullptr);
+  esp_err_t enErr  = esp_wifi_set_csi(true);
+  wifiCsiHwOk = (cfgErr == ESP_OK && cbErr == ESP_OK && enErr == ESP_OK);
+
+  uint32_t nowMs      = millis();
+  wifiCsiLastStepMs   = nowMs;
+  wifiCsiLastPktMs    = nowMs;
+  wifiCsiLastProbeMs  = nowMs;
+  wifiCsiCalibStartMs = nowMs;
+  wifiCsiLastDrawMs   = 0;
+  wifiCsiActive       = true;
+}
+
+void stopWifiCsi() {
+  if (!wifiCsiActive) return;
+  esp_wifi_set_csi(false);
+  esp_wifi_set_csi_rx_cb(nullptr, nullptr);
+  esp_wifi_set_promiscuous(false);
+  esp_wifi_set_promiscuous_rx_cb(nullptr);
+  wifiCsiProbeUdp.stop();
+  wifiCsiActive = false;
+  if (wifiCsiWasConnected && settingWifiEnabled && WiFi.status() != WL_CONNECTED) {
+    WiFi.reconnect();
+  }
+  wifiCsiWasConnected = false;
+}
+
+void wifiCsiToggleMode() {
+  bool wasConn = wifiCsiWasConnected || (WiFi.status() == WL_CONNECTED);
+  stopWifiCsi();
+  wifiCsiMode = (wifiCsiMode == WIFI_CSI_MODE_PROMISC) ? WIFI_CSI_MODE_STA : WIFI_CSI_MODE_PROMISC;
+  wifiCsiWasConnected = wasConn;
+  startWifiCsi();
+}
+
+static void wifiCsiFinalizeCalibration(uint8_t sampleCount) {
+  if (sampleCount > 0) {
+    float invN = 1.0f / (float)sampleCount;
+    for (uint8_t i = 0; i < WIFI_CSI_SUBCARRIERS; i++) {
+      wifiCsiBaselineAmp[i] = wifiCsiCalibAccum[i] * invN;
+    }
+    wifiCsiBaselineNoise = wifiCsiCalibNoiseAccum * invN;
+  } else {
+    for (uint8_t i = 0; i < WIFI_CSI_SUBCARRIERS; i++) {
+      wifiCsiBaselineAmp[i] = 1.0f;
+    }
+    wifiCsiBaselineNoise = 4.5f;
+  }
+  if (wifiCsiBaselineNoise < 3.0f) wifiCsiBaselineNoise = 3.0f;
+  float thr = wifiCsiBaselineNoise * 2.1f + 11.5f;
+  if (thr < 15.0f) thr = 15.0f;
+  if (thr > 48.0f) thr = 48.0f;
+  wifiCsiMotionThreshold = thr;
+  wifiCsiCalibrating = false;
+}
+
+void updateWifiCsi() {
+  if (!wifiCsiActive || !settingWifiEnabled) return;
+  uint32_t now = millis();
+
+  if (wifiCsiMode == WIFI_CSI_MODE_STA && WiFi.status() == WL_CONNECTED &&
+      (now - wifiCsiLastProbeMs >= WIFI_CSI_STA_PROBE_MS)) {
+    wifiCsiLastProbeMs = now;
+    IPAddress gw = WiFi.gatewayIP();
+    if ((uint32_t)gw != 0) {
+      wifiCsiProbeUdp.beginPacket(gw, 33333);
+      uint8_t pingByte = 0x5A;
+      wifiCsiProbeUdp.write(&pingByte, 1);
+      wifiCsiProbeUdp.endPacket();
+    }
+  }
+
+  if (now - wifiCsiLastStepMs < WIFI_CSI_STEP_MS) return;
+  uint32_t dtMs = now - wifiCsiLastStepMs;
+  if (dtMs == 0) dtMs = 1;
+  wifiCsiLastStepMs = now;
+
+  int8_t localRaw[WIFI_CSI_RAW_MAX];
+  uint16_t localLen = 0;
+  int8_t localRssi  = wifiCsiRssiDbm;
+  uint8_t localChan = wifiCsiChannel;
+  uint32_t pktCnt   = 0;
+  bool hasFrame     = false;
+
+  portENTER_CRITICAL(&wifiCsiMux);
+  if (wifiCsiIsrReady && wifiCsiIsrLen > 0) {
+    localLen = wifiCsiIsrLen;
+    memcpy(localRaw, wifiCsiIsrBuf, localLen);
+    localRssi = wifiCsiIsrRssi;
+    if (wifiCsiIsrChan >= 1 && wifiCsiIsrChan <= 13) localChan = wifiCsiIsrChan;
+    wifiCsiIsrReady = false;
+    hasFrame = true;
+  }
+  pktCnt = wifiCsiIsrPktCount;
+  wifiCsiIsrPktCount = 0;
+  portEXIT_CRITICAL(&wifiCsiMux);
+
+  uint32_t pps = (pktCnt * 1000UL) / dtMs;
+  if (pps > 999UL) pps = 999UL;
+  wifiCsiPktRate = (uint16_t)pps;
+
+  bool prevCalib  = wifiCsiCalibrating;
+  bool prevMotion = wifiCsiMotionDetected;
+  uint8_t calibTarget = (wifiCsiMode == WIFI_CSI_MODE_PROMISC)
+                          ? WIFI_CSI_PROMISC_CALIB_FRAMES
+                          : WIFI_CSI_CALIB_FRAMES;
+
+  if (hasFrame) {
+    wifiCsiLastPktMs = now;
+    wifiCsiRssiDbm   = localRssi;
+    if (wifiCsiMode == WIFI_CSI_MODE_STA && localChan >= 1 && localChan <= 13) {
+      wifiCsiChannel = localChan;
+    }
+    wifiCsiComputeSubcarrierAmp(localRaw, localLen, wifiCsiCurrentAmp);
+
+    if (wifiCsiCalibrating) {
+      wifiCsiCalibCount++;
+      float interimAvg[WIFI_CSI_SUBCARRIERS];
+      float invCnt = 1.0f / (float)wifiCsiCalibCount;
+      for (uint8_t i = 0; i < WIFI_CSI_SUBCARRIERS; i++) {
+        wifiCsiCalibAccum[i] += wifiCsiCurrentAmp[i];
+        interimAvg[i] = wifiCsiCalibAccum[i] * invCnt;
+      }
+      wifiCsiCalibNoiseAccum += wifiCsiComputeDeviation(wifiCsiCurrentAmp, interimAvg);
+      wifiCsiMotionDelta = 0.0f;
+      wifiCsiMotionDetected = false;
+
+      if (wifiCsiCalibCount >= calibTarget) {
+        wifiCsiFinalizeCalibration(wifiCsiCalibCount);
+      }
+    } else {
+      float rawDelta = wifiCsiComputeDeviation(wifiCsiCurrentAmp, wifiCsiBaselineAmp);
+      wifiCsiMotionDelta = wifiCsiMotionDelta * 0.42f + rawDelta * 0.58f;
+      float enterThr = wifiCsiMotionThreshold;
+      float exitThr  = wifiCsiMotionThreshold * 0.78f;
+
+      if (!wifiCsiMotionDetected && wifiCsiMotionDelta >= enterThr) {
+        wifiCsiMotionDetected  = true;
+        wifiCsiMotionHoldTicks = 5;
+        wifiCsiMotionEvents++;
+      } else if (wifiCsiMotionDetected) {
+        if (wifiCsiMotionDelta >= exitThr) {
+          wifiCsiMotionHoldTicks = 4;
+        } else if (wifiCsiMotionHoldTicks > 0) {
+          wifiCsiMotionHoldTicks--;
+          if (wifiCsiMotionHoldTicks == 0) {
+            wifiCsiMotionDetected = false;
+          }
+        } else {
+          wifiCsiMotionDetected = false;
+        }
+      }
+    }
+  } else {
+    wifiCsiMotionDelta *= 0.88f;
+    if (wifiCsiMotionDelta < wifiCsiMotionThreshold * 0.5f && wifiCsiMotionHoldTicks == 0) {
+      wifiCsiMotionDetected = false;
+    }
+    // Fast channel hunt in Promiscuous mode: 750 ms while calibrating, 2000 ms steady-state
+    uint32_t huntMs = wifiCsiCalibrating ? WIFI_CSI_PROMISC_HUNT_MS : 2000UL;
+    if (wifiCsiMode == WIFI_CSI_MODE_PROMISC && (now - wifiCsiLastPktMs >= huntMs)) {
+      static const uint8_t huntCh[11] = {1, 6, 11, 3, 9, 2, 7, 12, 4, 8, 13};
+      uint8_t nextIdx = 0;
+      for (uint8_t i = 0; i < 11; i++) {
+        if (huntCh[i] == wifiCsiChannel) {
+          nextIdx = (uint8_t)((i + 1) % 11);
+          break;
+        }
+      }
+      wifiCsiLastPktMs = now;
+      wifiCsiChannel = huntCh[nextIdx];
+      esp_wifi_set_channel(wifiCsiChannel, WIFI_SECOND_CHAN_NONE);
+    }
+  }
+
+  // Calibration timeout guard: never stay stuck on "Calibrating..." in sparse Promiscuous traffic
+  if (wifiCsiCalibrating) {
+    uint32_t elapsed = now - wifiCsiCalibStartMs;
+    if (wifiCsiCalibCount >= 2 && elapsed >= WIFI_CSI_CALIB_MAX_MS) {
+      wifiCsiFinalizeCalibration(wifiCsiCalibCount);
+    } else if (elapsed >= 3500UL) {
+      wifiCsiFinalizeCalibration(wifiCsiCalibCount);
+    }
+  }
+
+  memmove(&wifiCsiHistory[0], &wifiCsiHistory[1], WIFI_CSI_HISTORY_LEN - 1);
+  uint8_t sampleByte = (uint8_t)constrain((int)(wifiCsiMotionDelta + 0.5f), 0, 100);
+  wifiCsiHistory[WIFI_CSI_HISTORY_LEN - 1] = sampleByte;
+
+  if (blState != BL_STATE_OFF) {
+    bool stateChanged = (prevCalib != wifiCsiCalibrating) || (prevMotion != wifiCsiMotionDetected);
+    uint32_t minDrawMs = (wifiCsiMode == WIFI_CSI_MODE_PROMISC) ? WIFI_CSI_PROMISC_REDRAW_MS : 0UL;
+    if (stateChanged || wifiCsiLastDrawMs == 0 || (now - wifiCsiLastDrawMs >= minDrawMs)) {
+      wifiCsiLastDrawMs = now;
+      renderCurrentScreen();
+    }
+  }
+}
+
+void drawWifiCsiScreen() {
+  canvas.fillScreen(COLOR_BG);
+  drawTopStatusBar();
+  drawTopLeftCloseIcon();
+
+  uint8_t curLang = (settingUiLang < UI_LANG_COUNT) ? settingUiLang : UI_LANG_EN;
+  bool isEn   = (curLang == UI_LANG_EN);
+  bool is16px = uiLangUses16pxGlyphs(curLang);
+
+  char chBuf[8];
+  snprintf(chBuf, sizeof(chBuf), "CH%02u", (unsigned)wifiCsiChannel);
+  uint16_t chCol = (wifiCsiMode == WIFI_CSI_MODE_PROMISC) ? COLOR_ACCENT : COLOR_SUBTEXT;
+  canvas.fillRoundRect(194, 2, 42, 24, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(194, 2, 42, 24, 6, chCol);
+  canvas.setTextDatum(middle_center);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(chCol, COLOR_HEX_FILL);
+  canvas.drawString(chBuf, 215, 14);
+
+  if (!settingWifiEnabled) {
+    canvas.fillRoundRect(12, 74, 216, 86, 8, COLOR_HEX_FILL);
+    canvas.drawRoundRect(12, 74, 216, 86, 8, COLOR_WARN);
+    if (!isEn) {
+      drawUiText(uiStr(UIS_CSI_WIFI_DISABLED), 120, 102, COLOR_WARN, COLOR_HEX_FILL, 1, 1, 1);
+      drawUiText(uiStr(UIS_CSI_ENABLE_HINT), 120, 128, COLOR_TEXT, COLOR_HEX_FILL, 1, 1, 1);
+    } else {
+      canvas.setTextColor(COLOR_WARN, COLOR_HEX_FILL);
+      canvas.drawString("Wi-Fi is disabled", 120, 102);
+      canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
+      canvas.drawString("Enable in Settings -> Wi-Fi power", 120, 126);
+    }
+    return;
+  }
+
+  canvas.fillRoundRect(6, 30, 228, 20, 4, COLOR_TOPBAR);
+  uint16_t modeBadgeCol = (wifiCsiMode == WIFI_CSI_MODE_PROMISC) ? COLOR_ACCENT : COLOR_WARN;
+  canvas.fillRoundRect(9, 33, 38, 14, 3, COLOR_HEX_FILL);
+  canvas.drawRoundRect(9, 33, 38, 14, 3, modeBadgeCol);
+  canvas.setTextDatum(middle_center);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(modeBadgeCol, COLOR_HEX_FILL);
+  canvas.drawString((wifiCsiMode == WIFI_CSI_MODE_PROMISC) ? "PROM" : "STA", 28, 40);
+
+  char teleBuf[28];
+  if (wifiCsiMode == WIFI_CSI_MODE_STA && WiFi.status() != WL_CONNECTED) {
+    snprintf(teleBuf, sizeof(teleBuf), "NO AP  %up/s", (unsigned)wifiCsiPktRate);
+  } else {
+    snprintf(teleBuf, sizeof(teleBuf), "%ddBm %up/s", (int)wifiCsiRssiDbm, (unsigned)wifiCsiPktRate);
+  }
+  canvas.setTextDatum(middle_left);
+  canvas.setTextColor(COLOR_SUBTEXT, COLOR_TOPBAR);
+  canvas.drawString(teleBuf, 52, 40);
+
+  uint16_t stFill = COLOR_HEX_FILL;
+  uint16_t stCol  = COLOR_GREEN;
+  const char* stTxt = uiStr(UIS_CSI_STILL);
+  char calPctBuf[14];
+  uint8_t calibTarget = (wifiCsiMode == WIFI_CSI_MODE_PROMISC)
+                          ? WIFI_CSI_PROMISC_CALIB_FRAMES
+                          : WIFI_CSI_CALIB_FRAMES;
+  if (!wifiCsiHwOk) {
+    stCol = COLOR_RED;
+    stTxt = "NO CSI";
+  } else if (wifiCsiCalibrating) {
+    stCol = COLOR_WARN;
+    uint8_t pct = (uint8_t)min(100U, (unsigned)((wifiCsiCalibCount * 100U) / calibTarget));
+    snprintf(calPctBuf, sizeof(calPctBuf), "CAL %u%%", (unsigned)pct);
+    stTxt = calPctBuf;
+  } else if (wifiCsiMotionDetected) {
+    stFill = COLOR_RED;
+    stCol  = COLOR_TEXT;
+    stTxt  = uiStr(UIS_CSI_MOTION);
+  }
+  canvas.fillRoundRect(160, 32, 72, 16, 4, stFill);
+  canvas.drawRoundRect(160, 32, 72, 16, 4, wifiCsiMotionDetected ? COLOR_RED : stCol);
+  if (!isEn && !wifiCsiCalibrating && wifiCsiHwOk) {
+    drawUiText(stTxt, 196, 40, stCol, stFill, 1, 1, 1);
+  } else {
+    canvas.setTextDatum(middle_center);
+    canvas.setTextColor(stCol, stFill);
+    canvas.drawString(stTxt, 196, 40);
+  }
+
+  const int16_t mX = 6, mY = 54, mW = 228, mH = 74;
+  uint16_t mBorder = wifiCsiMotionDetected ? COLOR_RED : COLOR_HEX_BORDER;
+  canvas.fillRoundRect(mX, mY, mW, mH, 5, 0x0821);
+  canvas.drawRoundRect(mX, mY, mW, mH, 5, mBorder);
+
+  if (!isEn) {
+    drawUiText(uiStr(UIS_CSI_TITLE), mX + 6, is16px ? (int16_t)(mY + 1) : (int16_t)(mY + 4), COLOR_TEXT, 0x0821, 1, 0, 0);
+  } else {
+    canvas.setTextDatum(top_left);
+    canvas.setTextColor(COLOR_TEXT, 0x0821);
+    canvas.drawString("CSI Motion", mX + 6, mY + 4);
+  }
+  char deltaBuf[28];
+  snprintf(deltaBuf, sizeof(deltaBuf), "D:%2u%% Thr:%2u%%",
+           (unsigned)((int)(wifiCsiMotionDelta + 0.5f)),
+           (unsigned)((int)(wifiCsiMotionThreshold + 0.5f)));
+  canvas.setTextDatum(top_right);
+  canvas.setTextColor(wifiCsiMotionDetected ? COLOR_RED : COLOR_ACCENT, 0x0821);
+  canvas.drawString(deltaBuf, mX + mW - 6, mY + 4);
+
+  const int16_t gX = 10, gY = 68, gW = 220, gH = 56;
+  canvas.drawFastHLine(gX, gY + gH / 2, gW, 0x18E3);
+  canvas.drawFastHLine(gX, gY + gH - 1, gW, 0x2124);
+
+  int16_t thrPy = gY + gH - 2 - (int16_t)((wifiCsiMotionThreshold / 100.0f) * (float)(gH - 4));
+  if (thrPy < gY + 1) thrPy = gY + 1;
+  if (thrPy > gY + gH - 2) thrPy = gY + gH - 2;
+  for (int16_t dx = gX; dx < gX + gW; dx += 6) {
+    canvas.drawFastHLine(dx, thrPy, 3, COLOR_WARN);
+  }
+
+  int16_t prevPx = -1, prevPy = -1;
+  for (uint8_t i = 0; i < WIFI_CSI_HISTORY_LEN; i++) {
+    int16_t px = gX + (int16_t)(((int32_t)i * (gW - 1)) / (WIFI_CSI_HISTORY_LEN - 1));
+    uint8_t val = wifiCsiHistory[i];
+    int16_t bh = (int16_t)(((int32_t)val * (gH - 4)) / 100);
+    int16_t py = gY + gH - 2 - bh;
+    bool overThr = ((float)val >= wifiCsiMotionThreshold);
+    uint16_t lineCol = overThr ? COLOR_RED : COLOR_GREEN;
+    uint16_t fillCol = overThr ? 0x6000 : 0x0A42;
+    if (bh > 1) {
+      canvas.drawFastVLine(px, py + 1, bh - 1, fillCol);
+    }
+    if (prevPx >= 0) {
+      canvas.drawLine(prevPx, prevPy, px, py, lineCol);
+    }
+    prevPx = px;
+    prevPy = py;
+  }
+
+  const int16_t sX = 6, sY = 132, sW = 228, sH = 64;
+  canvas.fillRoundRect(sX, sY, sW, sH, 5, 0x0821);
+  canvas.drawRoundRect(sX, sY, sW, sH, 5, COLOR_HEX_BORDER);
+
+  if (curLang == UI_LANG_RU) {
+    drawUiText("\xCF\xEE\xE4\xED\xE5\xF1\xF3\xF9\xE8\xE5 (52)", sX + 6, sY + 4, COLOR_SUBTEXT, 0x0821, 1, 0, 0);
+  } else {
+    canvas.setTextDatum(top_left);
+    canvas.setTextColor(COLOR_SUBTEXT, 0x0821);
+    canvas.drawString("CSI Subcarriers (52)", sX + 6, sY + 4);
+  }
+  char evBuf[24];
+  snprintf(evBuf, sizeof(evBuf), "B#%u Ev:%u", (unsigned)wifiCsiBaselineCount, (unsigned)wifiCsiMotionEvents);
+  canvas.setTextDatum(top_right);
+  canvas.setTextColor(COLOR_SUBTEXT, 0x0821);
+  canvas.drawString(evBuf, sX + sW - 6, sY + 4);
+
+  const int16_t spX = 12, spY = 146, spW = 216, spH = 46;
+  int16_t prevBx = -1, prevBy = -1;
+  for (uint8_t k = 0; k < WIFI_CSI_SUBCARRIERS; k++) {
+    int16_t x0 = spX + (int16_t)(((int32_t)k * spW) / WIFI_CSI_SUBCARRIERS);
+    float curNorm  = constrain(wifiCsiCurrentAmp[k] / 2.0f, 0.0f, 1.0f);
+    float baseNorm = constrain(wifiCsiBaselineAmp[k] / 2.0f, 0.0f, 1.0f);
+    int16_t curH = (int16_t)(curNorm * (float)(spH - 2));
+    int16_t curY = spY + spH - 1 - curH;
+    int16_t baseY = spY + spH - 1 - (int16_t)(baseNorm * (float)(spH - 2));
+    float diff = fabsf(wifiCsiCurrentAmp[k] - wifiCsiBaselineAmp[k]);
+    uint16_t barCol = (diff > 0.22f) ? COLOR_RED : COLOR_ACCENT;
+    if (curH > 0) {
+      canvas.fillRect(x0, curY, 3, curH, barCol);
+    }
+    if (prevBx >= 0) {
+      canvas.drawLine(prevBx, prevBy, x0 + 1, baseY, COLOR_WARN);
+    }
+    prevBx = x0 + 1;
+    prevBy = baseY;
+  }
+
+  bool isProm = (wifiCsiMode == WIFI_CSI_MODE_PROMISC);
+  uint16_t modeBtnCol = isProm ? COLOR_ACCENT : COLOR_WARN;
+  canvas.fillRoundRect(6, 202, 110, 34, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(6, 202, 110, 34, 6, modeBtnCol);
+  if (curLang == UI_LANG_RU) {
+    drawUiText(isProm ? "\xD0\xE5\xE6\xE8\xEC: PROM" : "\xD0\xE5\xE6\xE8\xEC: STA", 61, 213, modeBtnCol, COLOR_HEX_FILL, 1, 1, 1);
+    drawUiText(isProm ? "Promiscuous" : "Station", 61, 226, COLOR_SUBTEXT, COLOR_HEX_FILL, 1, 1, 1);
+  } else {
+    canvas.setTextDatum(middle_center);
+    canvas.setTextColor(modeBtnCol, COLOR_HEX_FILL);
+    canvas.drawString(isProm ? "Promiscuous" : "Mode: STA", 61, 214);
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+    canvas.drawString(isProm ? "Tap -> STA" : "Tap -> PROM", 61, 227);
+  }
+
+  uint16_t baseBtnCol = wifiCsiCalibrating ? COLOR_WARN : COLOR_GREEN;
+  canvas.fillRoundRect(124, 202, 110, 34, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(124, 202, 110, 34, 6, baseBtnCol);
+  if (curLang == UI_LANG_RU) {
+    drawUiText(wifiCsiCalibrating ? "\xCA\xC0\xCB\xC8\xC1\xD0..." : "\xC1\xE0\xE7\xE0", 179, 213, baseBtnCol, COLOR_HEX_FILL, 1, 1, 1);
+    drawUiText(wifiCsiCalibrating ? "CSI" : "\xC1\xE0\xE7. \xF3\xF0\xEE\xE2\xE5\xED\xFC", 179, 226, COLOR_SUBTEXT, COLOR_HEX_FILL, 1, 1, 1);
+  } else if (!isEn) {
+    drawUiText(wifiCsiCalibrating ? "CAL..." : uiStr(UIS_CSI_BASELINE), 179, 219, baseBtnCol, COLOR_HEX_FILL, 1, 1, 1);
+  } else {
+    canvas.setTextDatum(middle_center);
+    canvas.setTextColor(baseBtnCol, COLOR_HEX_FILL);
+    canvas.drawString(wifiCsiCalibrating ? "Calibrating..." : "Set Baseline", 179, 214);
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+    canvas.drawString("Lock quiet ref", 179, 227);
+  }
+}
+
+// ============================================================================
 // 7.12. WEATHER (WeatherAPI) AND SUN ACTIVITY (NOAA SWPC) SCREENS
 // ============================================================================
 
@@ -13697,6 +14197,36 @@ static void setSysInfoRow(uint8_t idx, const char* label, const char* value, uin
   sysInfoRows[idx].color = color;
 }
 
+// Format u-blox UBX-MON-RF antenna status / power / jamming state codes
+static const char* formatUbxAntStatus(uint8_t code) {
+  switch (code) {
+    case 0: return "INIT";
+    case 1: return "UNK";
+    case 2: return "OK";
+    case 3: return "SHORT";
+    case 4: return "OPEN";
+    default: return "?";
+  }
+}
+
+static const char* formatUbxAntPower(uint8_t code) {
+  switch (code) {
+    case 0: return "OFF";
+    case 1: return "ON";
+    case 2: return "UNK";
+    default: return "?";
+  }
+}
+
+static const char* formatUbxJammingState(uint8_t code) {
+  switch (code & 0x03) {
+    case 1: return "OK";
+    case 2: return "WARN";
+    case 3: return "CRIT";
+    default: return "UNK";
+  }
+}
+
 // Gather live system telemetry for System info screen
 void updateSystemInfoRows() {
   static const char* const DOW_NAMES[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
@@ -13824,6 +14354,87 @@ void updateSystemInfoRows() {
   if (pmu.ldoMask1 & 0x01) railsOn++;
   snprintf(buf, sizeof(buf), "%.1f C  Rails:%u ON", pmu.dieTempC, (unsigned)railsOn);
   setSysInfoRow(19, "AXP2101 PMU", buf, COLOR_WARN);
+
+  // 20..22: AXP2101 input & charge limit control registers (0x15, 0x16, 0x62)
+  uint16_t vindpmMv = decodeAxp2101VindpmMv(pmu.reg15Vindpm);
+  snprintf(buf, sizeof(buf), "%.2f V (0x%02X)", (float)vindpmMv / 1000.0f, (unsigned)pmu.reg15Vindpm);
+  setSysInfoRow(20, "AXP 0x15 VinLim", buf, COLOR_ACCENT);
+
+  int16_t iinLimMa = decodeAxp2101IinLimMa(pmu.reg16IinLim);
+  if (iinLimMa >= 0) {
+    snprintf(buf, sizeof(buf), "%d mA (0x%02X)", (int)iinLimMa, (unsigned)pmu.reg16IinLim);
+  } else {
+    snprintf(buf, sizeof(buf), "Rsv (0x%02X)", (unsigned)pmu.reg16IinLim);
+  }
+  setSysInfoRow(21, "AXP 0x16 IinLim", buf, COLOR_ACCENT);
+
+  // 22: AXP2101 charge current limit (reg 0x62)
+  int16_t ichgLimMa = decodeAxp2101ChgCurrentMa(pmu.reg62IccChg);
+  if (ichgLimMa >= 0) {
+    snprintf(buf, sizeof(buf), "%d mA (0x%02X)", (int)ichgLimMa, (unsigned)pmu.reg62IccChg);
+  } else {
+    snprintf(buf, sizeof(buf), "Rsv (0x%02X)", (unsigned)pmu.reg62IccChg);
+  }
+  setSysInfoRow(22, "AXP 0x62 IchgLim", buf, COLOR_GREEN);
+
+  // 23..28: GPS module UBX-MON-VER & UBX-MON-RF telemetry (only when GPS is enabled)
+  if (settingPowerGps) {
+    sysInfoActiveRows = SYS_INFO_ROW_COUNT;
+
+    if (gpsMonVer.valid) {
+      setSysInfoRow(23, "GPS MON-VER SW", gpsMonVer.swVersion[0] ? gpsMonVer.swVersion : "---", COLOR_ACCENT);
+      if (gpsMonVer.protVer[0]) {
+        snprintf(buf, sizeof(buf), "%s PROT %s", gpsMonVer.hwVersion, gpsMonVer.protVer);
+      } else {
+        snprintf(buf, sizeof(buf), "%s", gpsMonVer.hwVersion[0] ? gpsMonVer.hwVersion : "---");
+      }
+      setSysInfoRow(24, "GPS MON-VER HW", buf, COLOR_TEXT);
+
+      if (gpsMonVer.modName[0] && gpsMonVer.extSummary[0]) {
+        snprintf(buf, sizeof(buf), "%s %s", gpsMonVer.modName, gpsMonVer.extSummary);
+      } else if (gpsMonVer.modName[0]) {
+        snprintf(buf, sizeof(buf), "%s", gpsMonVer.modName);
+      } else {
+        snprintf(buf, sizeof(buf), "%s", gpsMonVer.extSummary[0] ? gpsMonVer.extSummary : "---");
+      }
+      setSysInfoRow(25, "GPS MON-VER Ext", buf, COLOR_GREEN);
+    } else {
+      setSysInfoRow(23, "GPS MON-VER SW", "Waiting UBX-MON-VER...", COLOR_SUBTEXT);
+      setSysInfoRow(24, "GPS MON-VER HW", "N/A", COLOR_SUBTEXT);
+      setSysInfoRow(25, "GPS MON-VER Ext", "N/A", COLOR_SUBTEXT);
+    }
+
+    if (gpsMonRf.valid) {
+      uint16_t rfCol = COLOR_GREEN;
+      if (gpsMonRf.jammingState == 3 || gpsMonRf.antStatus == 3) {
+        rfCol = COLOR_RED;
+      } else if (gpsMonRf.jammingState == 2 || gpsMonRf.antStatus == 4 || gpsMonRf.antPower == 0) {
+        rfCol = COLOR_WARN;
+      }
+      snprintf(buf, sizeof(buf), "Ant:%s Pwr:%s Jam:%s",
+               formatUbxAntStatus(gpsMonRf.antStatus),
+               formatUbxAntPower(gpsMonRf.antPower),
+               formatUbxJammingState(gpsMonRf.jammingState));
+      setSysInfoRow(26, "GPS MON-RF Ant", buf, rfCol);
+
+      uint8_t agcPct = (uint8_t)(((uint32_t)gpsMonRf.agcCnt * 100UL + 4095UL) / 8191UL);
+      snprintf(buf, sizeof(buf), "AGC:%u(%u%%) N:%u",
+               (unsigned)gpsMonRf.agcCnt, (unsigned)agcPct, (unsigned)gpsMonRf.noisePerMS);
+      setSysInfoRow(27, "GPS MON-RF AGC", buf, COLOR_ACCENT);
+
+      uint8_t cwPct = (uint8_t)(((uint32_t)gpsMonRf.jamInd * 100UL + 127UL) / 255UL);
+      snprintf(buf, sizeof(buf), "CW:%u%% I:%d/%u Q:%d/%u",
+               (unsigned)cwPct, (int)gpsMonRf.ofsI, (unsigned)gpsMonRf.magI,
+               (int)gpsMonRf.ofsQ, (unsigned)gpsMonRf.magQ);
+      setSysInfoRow(28, "GPS MON-RF I/Q", buf, (gpsMonRf.jamInd >= 128) ? COLOR_WARN : COLOR_TEXT);
+    } else {
+      setSysInfoRow(26, "GPS MON-RF Ant", "Waiting UBX-MON-RF...", COLOR_SUBTEXT);
+      setSysInfoRow(27, "GPS MON-RF AGC", "N/A", COLOR_SUBTEXT);
+      setSysInfoRow(28, "GPS MON-RF I/Q", "N/A", COLOR_SUBTEXT);
+    }
+  } else {
+    sysInfoActiveRows = SYS_INFO_BASE_ROWS;
+  }
 }
 
 // Draw System info screen
@@ -13834,8 +14445,8 @@ void drawSystemInfoScreen() {
   drawTopStatusBar();
   drawTopLeftCloseIcon();
 
-  uint8_t maxOffset = (SYS_INFO_ROW_COUNT > SYS_INFO_VISIBLE_ROWS)
-                        ? (uint8_t)(SYS_INFO_ROW_COUNT - SYS_INFO_VISIBLE_ROWS)
+  uint8_t maxOffset = (sysInfoActiveRows > SYS_INFO_VISIBLE_ROWS)
+                        ? (uint8_t)(sysInfoActiveRows - SYS_INFO_VISIBLE_ROWS)
                         : 0;
   if (sysInfoScrollOffset > maxOffset) sysInfoScrollOffset = maxOffset;
 
@@ -13852,7 +14463,7 @@ void drawSystemInfoScreen() {
   canvas.fillTriangle(217, 220, 208, 202, 226, 202, canDown ? COLOR_ACCENT : COLOR_SUBTEXT);
 
   char posBuf[12];
-  snprintf(posBuf, sizeof(posBuf), "%u/%u", (unsigned)(sysInfoScrollOffset + 1), (unsigned)SYS_INFO_ROW_COUNT);
+  snprintf(posBuf, sizeof(posBuf), "%u/%u", (unsigned)(sysInfoScrollOffset + 1), (unsigned)sysInfoActiveRows);
   canvas.setTextDatum(middle_center);
   canvas.setFont(&fonts::Font0);
   canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
@@ -13860,7 +14471,7 @@ void drawSystemInfoScreen() {
 
   for (uint8_t r = 0; r < SYS_INFO_VISIBLE_ROWS; r++) {
     uint8_t idx = (uint8_t)(sysInfoScrollOffset + r);
-    if (idx >= SYS_INFO_ROW_COUNT) break;
+    if (idx >= sysInfoActiveRows) break;
 
     int16_t ry = (int16_t)(34 + r * 41);
     canvas.fillRoundRect(6, ry, 188, 37, 6, COLOR_TOPBAR);
@@ -15857,10 +16468,29 @@ void renderCurrentScreen() {
     case SCREEN_VOLTAGE_DIVIDER:
       drawVoltageDividerScreen();
       break;
+    case SCREEN_NOTE_CHART:
+      drawNoteChartScreen();
+      break;
+    case SCREEN_PCB_TRACE:
+      drawPcbTraceScreen();
+      break;
+    case SCREEN_WIFI_SDR:
+      drawWifiSdrScreen();
+      break;
+    case SCREEN_WIFI_CSI:
+      drawWifiCsiScreen();
+      break;
+    case SCREEN_WIFI_AP:
+      drawWifiApScreen();
+      break;
+    case SCREEN_NASA_EPIC:
+      drawNasaEpicScreen();
+      break;
   }
   if (activeAlertType != ALERT_NONE) {
     drawAlertModalOverlay();
   }
+  applyUiStyleFilterToCanvas();
   canvas.pushSprite(0, 0);
 }
 
@@ -15868,691 +16498,9 @@ void renderCurrentScreen() {
 // 8. CALCULATOR, IR, CLOCK EDITING, AND TOUCH DISPATCH LOGIC
 // ============================================================================
 
-// Helper to format a real number (up to 12 decimal digits) into buffer
-void formatRealPart(double val, char* outBuf, uint8_t bufSize, uint8_t decimals) {
-  if (fabs(val) < 1e-13) {
-    snprintf(outBuf, bufSize, "0");
-    return;
-  }
+// Calculator math, formatting, and base-converter handlers extracted to app_calc.h
 
-  if (fabs(val) >= 1e12 || fabs(val) < 1e-9) {
-    snprintf(outBuf, bufSize, "%.12g", val);
-    return;
-  }
-
-  char fmt[8];
-  snprintf(fmt, sizeof(fmt), "%%.%uf", (uint16_t)decimals);
-  snprintf(outBuf, bufSize, fmt, val);
-
-  char* dotPos = strchr(outBuf, '.');
-  if (dotPos != NULL) {
-    int16_t endIdx = (int16_t)strlen(outBuf) - 1;
-    while (endIdx > 0 && outBuf[endIdx] == '0') {
-      outBuf[endIdx] = '\0';
-      endIdx--;
-    }
-    if (endIdx > 0 && outBuf[endIdx] == '.') {
-      outBuf[endIdx] = '\0';
-    }
-  }
-}
-
-// Format double value into calculator string (up to 12 decimals + inf / -inf)
-void formatCalcNumber(double val) {
-  if (isnan(val)) {
-    snprintf(calcDisplayStr, sizeof(calcDisplayStr), "Error");
-    calcInfSign = 0;
-    calcError = true;
-    calcNewInput = true;
-    return;
-  }
-
-  if (isinf(val)) {
-    calcError = false;
-    calcInfSign = (val > 0.0) ? 1 : -1;
-    snprintf(calcDisplayStr, sizeof(calcDisplayStr), (val > 0.0) ? "INF" : "-INF");
-    calcNewInput = true;
-    return;
-  }
-
-  calcInfSign = 0;
-  calcError = false;
-  formatRealPart(val, calcDisplayStr, (uint8_t)sizeof(calcDisplayStr), 12);
-}
-
-// Format complex number re + im*i into calculator string
-void formatCalcComplex(double re, double im) {
-  calcInfSign = 0;
-  calcError = false;
-
-  if (isnan(re) || isnan(im) || isinf(re) || isinf(im)) {
-    formatCalcNumber(NAN);
-    return;
-  }
-
-  if (fabs(im) < 1e-12) {
-    formatCalcNumber(re);
-    return;
-  }
-
-  char reBuf[24];
-  char imBuf[24];
-
-  if (fabs(re) < 1e-12) {
-    formatRealPart(fabs(im), imBuf, (uint8_t)sizeof(imBuf), 12);
-    if (im < 0.0) {
-      snprintf(calcDisplayStr, sizeof(calcDisplayStr), "-%si", imBuf);
-    } else {
-      snprintf(calcDisplayStr, sizeof(calcDisplayStr), "%si", imBuf);
-    }
-  } else {
-    formatRealPart(re, reBuf, (uint8_t)sizeof(reBuf), 10);
-    formatRealPart(fabs(im), imBuf, (uint8_t)sizeof(imBuf), 10);
-    snprintf(calcDisplayStr, sizeof(calcDisplayStr), "%s%c%si",
-             reBuf, (im >= 0.0) ? '+' : '-', imBuf);
-  }
-}
-
-// Execute pending calculator binary operation (+, -, *, /, x^y, x^1/y)
-double evaluateBinaryOp(double a, double b, char op) {
-  switch (op) {
-    case '+': return a + b;
-    case '-': return a - b;
-    case '*': return a * b;
-    case '/':
-      if (fabs(b) < 1e-15) {
-        if (a > 0.0) return INFINITY;
-        if (a < 0.0) return -INFINITY;
-        calcError = true;
-        return NAN;
-      }
-      return a / b;
-    case '^':
-      return pow(a, b);
-    case 'r':
-      if (fabs(b) < 1e-15) {
-        calcError = true;
-        return NAN;
-      }
-      if (a < 0.0) {
-        double rB = round(b);
-        if (fabs(b - rB) < 1e-9 && ((int32_t)rB % 2 != 0)) {
-          return -pow(-a, 1.0 / b);
-        }
-        return NAN;
-      }
-      return pow(a, 1.0 / b);
-  }
-  return b;
-}
-
-// Handle button press on calculator page 1
-void handleCalcPage1Button(const char* label) {
-  if (strcmp(label, "C") == 0) {
-    snprintf(calcDisplayStr, sizeof(calcDisplayStr), "0");
-    calcStoredVal = 0.0;
-    calcPendingOp = 0;
-    calcNewInput  = true;
-    calcError     = false;
-    calcInfSign   = 0;
-    return;
-  }
-
-  if (calcError || calcInfSign != 0 || strchr(calcDisplayStr, 'i') != NULL) {
-    snprintf(calcDisplayStr, sizeof(calcDisplayStr), "0");
-    calcError = false;
-    calcInfSign = 0;
-    calcNewInput = true;
-  }
-
-  if (label[0] >= '0' && label[0] <= '9' && label[1] == '\0') {
-    if (calcNewInput || strcmp(calcDisplayStr, "0") == 0) {
-      calcDisplayStr[0] = label[0];
-      calcDisplayStr[1] = '\0';
-      calcNewInput = false;
-    } else if (strlen(calcDisplayStr) < 18) {
-      uint8_t len = (uint8_t)strlen(calcDisplayStr);
-      calcDisplayStr[len] = label[0];
-      calcDisplayStr[len + 1] = '\0';
-    }
-    return;
-  }
-
-  if (strcmp(label, ".") == 0) {
-    if (calcNewInput) {
-      snprintf(calcDisplayStr, sizeof(calcDisplayStr), "0.");
-      calcNewInput = false;
-    } else if (strchr(calcDisplayStr, '.') == NULL && strlen(calcDisplayStr) < 17) {
-      strcat(calcDisplayStr, ".");
-    }
-    return;
-  }
-
-  double currentVal = atof(calcDisplayStr);
-
-  if (strcmp(label, "+/-") == 0) {
-    if (fabs(currentVal) > 0.0) {
-      formatCalcNumber(-currentVal);
-    }
-    return;
-  }
-
-  if (strcmp(label, "%") == 0) {
-    if (calcPendingOp == '+' || calcPendingOp == '-') {
-      currentVal = calcStoredVal * (currentVal / 100.0);
-    } else {
-      currentVal = currentVal / 100.0;
-    }
-    formatCalcNumber(currentVal);
-    calcNewInput = true;
-    return;
-  }
-
-  if (strcmp(label, "=") == 0) {
-    if (calcPendingOp != 0) {
-      if (calcPendingOp == 'r' && calcStoredVal < 0.0) {
-        if (fabs(currentVal) < 1e-15) {
-          formatCalcNumber(NAN);
-        } else {
-          double rB = round(currentVal);
-          if (fabs(currentVal - rB) < 1e-9 && ((int32_t)rB % 2 != 0)) {
-            formatCalcNumber(-pow(-calcStoredVal, 1.0 / currentVal));
-          } else {
-            double mag = pow(-calcStoredVal, 1.0 / currentVal);
-            double angle = M_PI / currentVal;
-            formatCalcComplex(mag * cos(angle), mag * sin(angle));
-          }
-        }
-      } else {
-        double res = evaluateBinaryOp(calcStoredVal, currentVal, calcPendingOp);
-        formatCalcNumber(res);
-      }
-      calcPendingOp = 0;
-      calcNewInput = true;
-    }
-    return;
-  }
-
-  if (label[0] == '+' || label[0] == '-' || label[0] == '*' || label[0] == '/') {
-    if (calcPendingOp != 0 && !calcNewInput) {
-      calcStoredVal = evaluateBinaryOp(calcStoredVal, currentVal, calcPendingOp);
-      formatCalcNumber(calcStoredVal);
-    } else {
-      calcStoredVal = currentVal;
-    }
-    calcPendingOp = label[0];
-    calcNewInput = true;
-  }
-}
-
-// Handle function button press on calculator page 2
-void handleCalcPage2Button(int8_t funcIndex) {
-  if (calcError && funcIndex != 12 && funcIndex != 13 && funcIndex != 15) {
-    return;
-  }
-  if (calcInfSign != 0 && funcIndex != 12 && funcIndex != 13 && funcIndex != 14 && funcIndex != 15) {
-    return;
-  }
-  if (funcIndex == 14 && calcInfSign != 0) {
-    calcInfSign = 1;
-    calcNewInput = true;
-    return;
-  }
-
-  double x = atof(calcDisplayStr);
-
-  if (funcIndex == 10 || funcIndex == 11) {
-    char op = (funcIndex == 10) ? '^' : 'r';
-    if (calcPendingOp != 0 && !calcNewInput) {
-      calcStoredVal = evaluateBinaryOp(calcStoredVal, x, calcPendingOp);
-      formatCalcNumber(calcStoredVal);
-    } else {
-      calcStoredVal = x;
-    }
-    calcPendingOp = op;
-    calcNewInput = true;
-    calcPage = 0;
-    calcSecondPage = false;
-    return;
-  }
-
-  if (funcIndex == 0) {
-    if (x < 0.0 || floor(x) != x || x > 10000000.0) {
-      formatCalcNumber(NAN);
-    } else if (x <= 170.0) {
-      double factRes = 1.0;
-      int32_t n = (int32_t)x;
-      for (int32_t i = 2; i <= n; i++) {
-        factRes *= (double)i;
-      }
-      formatCalcNumber(factRes);
-    } else {
-      double log10Val = lgamma(x + 1.0) / log(10.0);
-      double expPart  = floor(log10Val);
-      double mantissa = pow(10.0, log10Val - expPart);
-      calcInfSign = 0;
-      calcError = false;
-      snprintf(calcDisplayStr, sizeof(calcDisplayStr), "%.12fe+%" PRId64,
-               mantissa, (int64_t)expPart);
-    }
-    calcNewInput = true;
-    return;
-  }
-
-  if (funcIndex == 1) {
-    if (x < 0.0) {
-      formatCalcComplex(0.0, sqrt(-x));
-    } else {
-      formatCalcNumber(sqrt(x));
-    }
-    calcNewInput = true;
-    return;
-  }
-
-  double res = 0.0;
-  switch (funcIndex) {
-    case 2: res = (x <= 0.0) ? NAN : log(x); break;
-    case 3: res = (x <= 0.0) ? NAN : log10(x); break;
-    case 4: res = exp(x); break;
-    case 5: res = pow(2.0, x); break;
-    case 6: res = pow(10.0, x); break;
-    case 7: res = (fabs(x) < 1e-15) ? INFINITY : (1.0 / x); break;
-    case 8: res = x * x; break;
-    case 9: res = x * x * x; break;
-    case 12:
-      res = M_PI;
-      calcError = false;
-      calcInfSign = 0;
-      break;
-    case 13:
-      res = M_E;
-      calcError = false;
-      calcInfSign = 0;
-      break;
-    case 14:
-      res = fabs(x);
-      break;
-    case 15:
-      res = (double)esp_random() / 4294967296.0;
-      calcError = false;
-      calcInfSign = 0;
-      break;
-  }
-
-  formatCalcNumber(res);
-  calcNewInput = true;
-}
-
-// Handle function button press on calculator page 3
-void handleCalcPage3Button(int8_t funcIndex) {
-  if (calcError || calcInfSign != 0) {
-    return;
-  }
-
-  double x = atof(calcDisplayStr);
-  double res = 0.0;
-
-  switch (funcIndex) {
-    case 0: res = sin(x); break;
-    case 1: res = cos(x); break;
-    case 2: {
-      double c = cos(x);
-      res = (fabs(c) < 1e-15) ? ((sin(x) >= 0.0) ? INFINITY : -INFINITY) : tan(x);
-      break;
-    }
-    case 3: {
-      double s = sin(x);
-      res = (fabs(s) < 1e-15) ? ((cos(x) >= 0.0) ? INFINITY : -INFINITY) : (cos(x) / s);
-      break;
-    }
-    case 4: res = (x < -1.0 || x > 1.0) ? NAN : asin(x); break;
-    case 5: res = (x < -1.0 || x > 1.0) ? NAN : acos(x); break;
-    case 6: res = atan(x); break;
-    case 7: res = atan2(1.0, x); break;
-    case 8: res = sinh(x); break;
-    case 9: res = cosh(x); break;
-    case 10: res = tanh(x); break;
-    case 11: {
-      double sh = sinh(x);
-      res = (fabs(sh) < 1e-15) ? INFINITY : (cosh(x) / sh);
-      break;
-    }
-    case 12: res = 1.0 / cosh(x); break;
-    case 13: {
-      double sh = sinh(x);
-      res = (fabs(sh) < 1e-15) ? INFINITY : (1.0 / sh);
-      break;
-    }
-  }
-
-  formatCalcNumber(res);
-  calcNewInput = true;
-}
-
-// Handle function button press on calculator page 4 (inverse hyperbolic functions)
-void handleCalcPage4Button(int8_t funcIndex) {
-  if (calcError || calcInfSign != 0) {
-    return;
-  }
-
-  double x = atof(calcDisplayStr);
-  double res = 0.0;
-
-  switch (funcIndex) {
-    case 0: // asinh(x)
-      res = asinh(x);
-      break;
-    case 1: // acosh(x), x >= 1
-      res = (x < 1.0) ? NAN : acosh(x);
-      break;
-    case 2: // atanh(x), |x| < 1
-      if (fabs(x - 1.0) < 1e-15) res = INFINITY;
-      else if (fabs(x + 1.0) < 1e-15) res = -INFINITY;
-      else if (fabs(x) > 1.0) res = NAN;
-      else res = atanh(x);
-      break;
-    case 3: // acoth(x) = 0.5 * ln((x + 1)/(x - 1)), |x| > 1
-      if (fabs(x - 1.0) < 1e-15) res = INFINITY;
-      else if (fabs(x + 1.0) < 1e-15) res = -INFINITY;
-      else if (fabs(x) < 1.0) res = NAN;
-      else res = 0.5 * log((x + 1.0) / (x - 1.0));
-      break;
-    case 4: // asech(x) = acosh(1 / x), 0 < x <= 1
-      if (fabs(x) < 1e-15) res = INFINITY;
-      else if (x < 0.0 || x > 1.0) res = NAN;
-      else res = acosh(1.0 / x);
-      break;
-    case 5: // acsch(x) = asinh(1 / x), x != 0
-      if (fabs(x) < 1e-15) res = INFINITY;
-      else res = asinh(1.0 / x);
-      break;
-  }
-
-  formatCalcNumber(res);
-  calcNewInput = true;
-}
-
-// Convert ASCII digit/hex char to numeric value (0..15) or -1 if invalid
-int8_t calcBaseCharToVal(char ch) {
-  if (ch >= '0' && ch <= '9') return (int8_t)(ch - '0');
-  if (ch >= 'A' && ch <= 'F') return (int8_t)(10 + (ch - 'A'));
-  if (ch >= 'a' && ch <= 'f') return (int8_t)(10 + (ch - 'a'));
-  return -1;
-}
-
-// Parse signed integer or fractional number string in arbitrary base (2, 8, 10, 16)
-double parseCalcBaseNumber(const char* str, uint8_t base) {
-  if (str == NULL || str[0] == '\0' || base < 2 || base > 16) return 0.0;
-  bool neg = false;
-  size_t idx = 0;
-  if (str[idx] == '-') {
-    neg = true;
-    idx++;
-  } else if (str[idx] == '+') {
-    idx++;
-  }
-
-  double intVal  = 0.0;
-  double fracVal = 0.0;
-  double weight  = 1.0 / (double)base;
-  bool inFrac    = false;
-
-  for (; str[idx] != '\0'; idx++) {
-    char c = str[idx];
-    if (c == '.') {
-      if (inFrac) break;
-      inFrac = true;
-      continue;
-    }
-    int8_t d = calcBaseCharToVal(c);
-    if (d < 0 || d >= (int8_t)base) continue;
-    if (!inFrac) {
-      intVal = intVal * (double)base + (double)d;
-    } else {
-      fracVal += (double)d * weight;
-      weight  /= (double)base;
-    }
-  }
-
-  double total = intVal + fracVal;
-  return (neg && total > 0.0) ? -total : total;
-}
-
-// Format signed integer or fractional double value in target base (2, 8, 10, 16)
-void formatCalcBaseNumber(double val, uint8_t base, char* outBuf, size_t outSize) {
-  static const char DIGITS[] = "0123456789ABCDEF";
-  if (outBuf == NULL || outSize < 4) return;
-  if (!isfinite(val) || fabs(val) >= 4503599627370496.0) {
-    calcBaseError = true;
-    snprintf(outBuf, outSize, "Overflow");
-    return;
-  }
-
-  calcBaseError = false;
-  bool neg = (val < 0.0);
-  double absVal = fabs(val);
-  uint8_t maxFrac = (base == 2) ? 12 : 8;
-
-  uint64_t intPart = (uint64_t)floor(absVal);
-  double frac = absVal - (double)intPart;
-
-  uint8_t fracDigits[16];
-  for (uint8_t i = 0; i < maxFrac; i++) {
-    frac *= (double)base;
-    int8_t d = (int8_t)floor(frac);
-    if (d < 0) d = 0;
-    if (d >= (int8_t)base) d = (int8_t)(base - 1);
-    fracDigits[i] = (uint8_t)d;
-    frac -= (double)d;
-  }
-
-  // Round to nearest at maxFrac-th digit and propagate carry into integer part if needed
-  if (frac >= 0.5 - 1e-9) {
-    bool carry = true;
-    for (int8_t i = (int8_t)maxFrac - 1; i >= 0 && carry; i--) {
-      fracDigits[i]++;
-      if (fracDigits[i] >= base) {
-        fracDigits[i] = 0;
-      } else {
-        carry = false;
-      }
-    }
-    if (carry) {
-      intPart++;
-    }
-  }
-
-  // Trim trailing fractional zeros
-  int8_t fracLen = (int8_t)maxFrac;
-  while (fracLen > 0 && fracDigits[fracLen - 1] == 0) {
-    fracLen--;
-  }
-
-  // Convert integer part to reversed digits
-  char intRev[64];
-  uint8_t intLen = 0;
-  if (intPart == 0) {
-    intRev[intLen++] = '0';
-  } else {
-    uint64_t tmp = intPart;
-    while (tmp > 0 && intLen < 60) {
-      intRev[intLen++] = DIGITS[tmp % base];
-      tmp /= base;
-    }
-  }
-
-  // Avoid "-0"
-  if (intPart == 0 && fracLen == 0) {
-    neg = false;
-  }
-
-  size_t pos = 0;
-  if (neg && pos + 1 < outSize) {
-    outBuf[pos++] = '-';
-  }
-  for (int8_t i = (int8_t)intLen - 1; i >= 0 && pos + 1 < outSize; i--) {
-    outBuf[pos++] = intRev[i];
-  }
-  if (fracLen > 0 && pos + 2 < outSize) {
-    outBuf[pos++] = '.';
-    for (int8_t i = 0; i < fracLen && pos + 1 < outSize; i++) {
-      outBuf[pos++] = DIGITS[fracDigits[i]];
-    }
-  }
-  outBuf[pos] = '\0';
-}
-
-// Sync current decimal Calc value into Page 5 base converter
-void syncCalcToBaseConverter() {
-  if (calcError || calcInfSign != 0 || strchr(calcDisplayStr, 'i') != NULL) {
-    calcBaseExactVal = 0.0;
-    calcBaseError    = false;
-    snprintf(calcBaseStr, sizeof(calcBaseStr), "0");
-    return;
-  }
-  calcBaseExactVal = atof(calcDisplayStr);
-  formatCalcBaseNumber(calcBaseExactVal, calcBaseMode, calcBaseStr, sizeof(calcBaseStr));
-}
-
-// Sync Page 5 base converter value back to decimal Calc display
-void syncBaseConverterToCalc() {
-  if (calcBaseError) {
-    formatCalcNumber(NAN);
-    return;
-  }
-  formatCalcNumber(calcBaseExactVal);
-  calcNewInput = true;
-}
-
-// Switch active number system on calculator page 5 (BIN / OCT / DEC / HEX)
-void handleCalcPage5BaseSelect(uint8_t newBase) {
-  if (newBase != 2 && newBase != 8 && newBase != 10 && newBase != 16) return;
-  if (newBase == calcBaseMode) return;
-  calcBaseMode = newBase;
-  if (calcBaseError) {
-    calcBaseExactVal = 0.0;
-    calcBaseError    = false;
-    snprintf(calcBaseStr, sizeof(calcBaseStr), "0");
-    return;
-  }
-  formatCalcBaseNumber(calcBaseExactVal, calcBaseMode, calcBaseStr, sizeof(calcBaseStr));
-}
-
-// Handle keypad press on calculator page 5 (0-9, A-F, ., +/-, DEL, CLR)
-void handleCalcPage5Key(const char* key) {
-  if (!isCalcBaseKeyAllowed(key, calcBaseMode)) return;
-
-  if (strcmp(key, "CLR") == 0) {
-    snprintf(calcBaseStr, sizeof(calcBaseStr), "0");
-    calcBaseExactVal = 0.0;
-    calcBaseError    = false;
-    return;
-  }
-
-  if (calcBaseError) {
-    snprintf(calcBaseStr, sizeof(calcBaseStr), "0");
-    calcBaseExactVal = 0.0;
-    calcBaseError    = false;
-  }
-
-  if (strcmp(key, "DEL") == 0) {
-    size_t len = strlen(calcBaseStr);
-    if (len <= 1 || (len == 2 && calcBaseStr[0] == '-')) {
-      snprintf(calcBaseStr, sizeof(calcBaseStr), "0");
-    } else {
-      calcBaseStr[len - 1] = '\0';
-      if (strcmp(calcBaseStr, "-") == 0) {
-        snprintf(calcBaseStr, sizeof(calcBaseStr), "0");
-      }
-    }
-    calcBaseExactVal = parseCalcBaseNumber(calcBaseStr, calcBaseMode);
-    return;
-  }
-
-  if (strcmp(key, "+/-") == 0) {
-    if (strcmp(calcBaseStr, "0") == 0 || strcmp(calcBaseStr, "0.") == 0) return;
-    if (calcBaseStr[0] == '-') {
-      memmove(calcBaseStr, calcBaseStr + 1, strlen(calcBaseStr));
-    } else if (strlen(calcBaseStr) + 1 < sizeof(calcBaseStr)) {
-      memmove(calcBaseStr + 1, calcBaseStr, strlen(calcBaseStr) + 1);
-      calcBaseStr[0] = '-';
-    }
-    calcBaseExactVal = parseCalcBaseNumber(calcBaseStr, calcBaseMode);
-    return;
-  }
-
-  if (strcmp(key, ".") == 0) {
-    if (strchr(calcBaseStr, '.') == NULL && strlen(calcBaseStr) < 26) {
-      strcat(calcBaseStr, ".");
-    }
-    calcBaseExactVal = parseCalcBaseNumber(calcBaseStr, calcBaseMode);
-    return;
-  }
-
-  // Valid digit or hex letter (0-9, A-F)
-  char ch = key[0];
-  uint8_t maxLen = (calcBaseMode == 2) ? 26 : 18;
-  if (strcmp(calcBaseStr, "0") == 0) {
-    calcBaseStr[0] = ch;
-    calcBaseStr[1] = '\0';
-  } else if (strcmp(calcBaseStr, "-0") == 0) {
-    calcBaseStr[0] = '-';
-    calcBaseStr[1] = ch;
-    calcBaseStr[2] = '\0';
-  } else if (strlen(calcBaseStr) < maxLen) {
-    size_t len = strlen(calcBaseStr);
-    calcBaseStr[len]     = ch;
-    calcBaseStr[len + 1] = '\0';
-  }
-  calcBaseExactVal = parseCalcBaseNumber(calcBaseStr, calcBaseMode);
-}
-
-// Handle button press on IR screen page 1
-void handleIrButton(const char* label) {
-  if (strcmp(label, "CLR") == 0) {
-    snprintf(irHexStr, sizeof(irHexStr), "0");
-    irSentNoticeMs = 0;
-    irTestNoticeMs = 0;
-    return;
-  }
-
-  if (strcmp(label, "Test LED") == 0) {
-    irSentNoticeMs = 0;
-    irTestNoticeMs = millis();
-    renderCurrentScreen();
-    testIrLedBlink();
-    irTestNoticeMs = millis();
-    return;
-  }
-
-  if (strcmp(label, "Send") == 0) {
-    irTestNoticeMs = 0;
-    uint32_t code = (uint32_t)strtoul(irHexStr, NULL, 16);
-    if (irProtocol == IR_PROTO_NEC) {
-      sendIrNecCode(code);
-    } else if (irProtocol == IR_PROTO_RC5) {
-      sendIrRc5Code(code);
-    } else {
-      sendIrRc6Code(code);
-    }
-    irSentNoticeMs = millis();
-    return;
-  }
-
-  char ch = label[0];
-  if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F')) {
-    irSentNoticeMs = 0;
-    irTestNoticeMs = 0;
-    if (strcmp(irHexStr, "0") == 0) {
-      irHexStr[0] = ch;
-      irHexStr[1] = '\0';
-    } else if (strlen(irHexStr) < 8) {
-      uint8_t len = (uint8_t)strlen(irHexStr);
-      irHexStr[len] = ch;
-      irHexStr[len + 1] = '\0';
-    }
-  }
-}
+// handleIrButton() extracted to app_ir.h
 
 // Number of days in a month accounting for leap years
 uint8_t getDaysInMonth(uint8_t month, uint16_t year) {
@@ -16565,152 +16513,7 @@ uint8_t getDaysInMonth(uint8_t month, uint16_t year) {
   return days[month - 1];
 }
 
-// Compute weekday from date (0 = Sun, 1 = Mon .. 6 = Sat) and apply UTC offset
-void applyUtcOffsetToDateTime(uint16_t year, uint8_t month, uint8_t day,
-                              uint8_t hour, uint8_t minute, uint8_t second,
-                              int8_t offsetHours, DateTimeRTC &out) {
-  int16_t h = (int16_t)hour + (int16_t)offsetHours;
-  int16_t d = (int16_t)day;
-  int16_t m = (int16_t)month;
-  int16_t y = (int16_t)year;
-
-  while (h >= 24) {
-    h -= 24;
-    d++;
-    uint8_t dim = getDaysInMonth((uint8_t)m, (uint16_t)y);
-    if (d > dim) {
-      d = 1;
-      m++;
-      if (m > 12) {
-        m = 1;
-        y++;
-      }
-    }
-  }
-  while (h < 0) {
-    h += 24;
-    d--;
-    if (d < 1) {
-      m--;
-      if (m < 1) {
-        m = 12;
-        y--;
-      }
-      d = getDaysInMonth((uint8_t)m, (uint16_t)y);
-    }
-  }
-
-  static const uint8_t sakamoto[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
-  int16_t sy = (m < 3) ? (y - 1) : y;
-  uint8_t dow = (uint8_t)((sy + sy / 4 - sy / 100 + sy / 400 + sakamoto[m - 1] + d) % 7);
-
-  out.year      = (uint16_t)y;
-  out.month     = (uint8_t)m;
-  out.day       = (uint8_t)d;
-  out.hour      = (uint8_t)h;
-  out.minute    = minute;
-  out.second    = second;
-  out.dayOfWeek = dow;
-}
-
-// Sync RTC clock from GPS (when valid GPS fix is available)
-bool syncClockFromGPS() {
-  if (!(gps.location.isValid() && gps.date.isValid() && gps.time.isValid() && gps.date.year() >= 2020)) {
-    return false;
-  }
-  applyUtcOffsetToDateTime((uint16_t)gps.date.year(),
-                           (uint8_t)gps.date.month(),
-                           (uint8_t)gps.date.day(),
-                           (uint8_t)gps.time.hour(),
-                           (uint8_t)gps.time.minute(),
-                           (uint8_t)gps.time.second(),
-                           utcOffset,
-                           editTime);
-  writeRTC(editTime);
-  rtcTime = editTime;
-  snprintf(clockSyncStatusMsg, sizeof(clockSyncStatusMsg), "GPS SYNC OK");
-  clockSyncStatusMs = millis();
-  return true;
-}
-
-// Sync RTC clock from standard NTP server (when Wi-Fi is connected)
-bool syncClockFromNTP() {
-  if (!settingWifiEnabled || WiFi.status() != WL_CONNECTED) {
-    return false;
-  }
-  snprintf(clockSyncStatusMsg, sizeof(clockSyncStatusMsg), "SYNCING NTP...");
-  clockSyncStatusMs = millis();
-  renderCurrentScreen();
-
-  configTime((long)utcOffset * 3600L, 0, NTP_SERVER_PRIMARY, NTP_SERVER_SECONDARY);
-  struct tm timeinfo;
-  if (getLocalTime(&timeinfo, 4000)) {
-    editTime.year      = (uint16_t)(timeinfo.tm_year + 1900);
-    editTime.month     = (uint8_t)(timeinfo.tm_mon + 1);
-    editTime.day       = (uint8_t)timeinfo.tm_mday;
-    editTime.hour      = (uint8_t)timeinfo.tm_hour;
-    editTime.minute    = (uint8_t)timeinfo.tm_min;
-    editTime.second    = (uint8_t)timeinfo.tm_sec;
-    editTime.dayOfWeek = (uint8_t)(timeinfo.tm_wday % 7);
-    writeRTC(editTime);
-    rtcTime = editTime;
-    snprintf(clockSyncStatusMsg, sizeof(clockSyncStatusMsg), "NTP SYNC OK");
-    clockSyncStatusMs = millis();
-    return true;
-  }
-  snprintf(clockSyncStatusMsg, sizeof(clockSyncStatusMsg), "NTP SYNC ERR");
-  clockSyncStatusMs = millis();
-  return false;
-}
-
-// Adjust selected Clock field by delta (-1 or +1)
-void adjustClockField(int8_t delta) {
-  switch (activeField) {
-    case FIELD_HOUR:
-      editTime.hour = (editTime.hour + 24 + delta) % 24;
-      break;
-    case FIELD_MIN:
-      editTime.minute = (editTime.minute + 60 + delta) % 60;
-      break;
-    case FIELD_SEC:
-      editTime.second = (editTime.second + 60 + delta) % 60;
-      break;
-    case FIELD_UTC:
-      utcOffset += delta;
-      if (utcOffset > 14)  utcOffset = -12;
-      if (utcOffset < -12) utcOffset = 14;
-      break;
-    case FIELD_MONTH: {
-      int16_t m = (int16_t)editTime.month + delta;
-      if (m > 12) m = 1;
-      if (m < 1)  m = 12;
-      editTime.month = (uint8_t)m;
-      uint8_t maxD = getDaysInMonth(editTime.month, editTime.year);
-      if (editTime.day > maxD) editTime.day = maxD;
-      break;
-    }
-    case FIELD_YEAR: {
-      int16_t y = (int16_t)editTime.year + delta;
-      if (y > 2099) y = 2000;
-      if (y < 2000) y = 2099;
-      editTime.year = (uint16_t)y;
-      uint8_t maxD = getDaysInMonth(editTime.month, editTime.year);
-      if (editTime.day > maxD) editTime.day = maxD;
-      break;
-    }
-    case FIELD_DAY: {
-      uint8_t maxD = getDaysInMonth(editTime.month, editTime.year);
-      int16_t d = (int16_t)editTime.day + delta;
-      if (d > maxD) d = 1;
-      if (d < 1)    d = maxD;
-      editTime.day = (uint8_t)d;
-      break;
-    }
-    case FIELD_DOW:
-      editTime.dayOfWeek = (editTime.dayOfWeek + 7 + delta) % 7;
-      break;
-  }
-}
+// Clock UTC/GPS/NTP sync and field-edit functions extracted to app_clock.h
 
 // Handle single tap at coordinates (x, y) while screen is active
 void handleScreenTap(int16_t x, int16_t y) {
@@ -16774,8 +16577,7 @@ void handleScreenTap(int16_t x, int16_t y) {
         int32_t dy = y - (cy - 4);
         if ((dx * dx + dy * dy) <= (28 * 28)) {
           if (i == 0) { // Calendar icon
-            calMonth = rtcTime.month;
-            calYear  = rtcTime.year;
+            syncCalendarToRtcToday();
             currentScreen = SCREEN_CALENDAR;
             renderCurrentScreen();
           } else if (i == 1) { // Calc icon
@@ -16922,6 +16724,14 @@ void handleScreenTap(int16_t x, int16_t y) {
           } else if (i == 7) {
             sysInfoScrollOffset = 0;
             currentScreen = SCREEN_SYSTEM_INFO;
+            if (settingPowerGps) {
+              pollGpsUbxSystemInfo(true);
+              uint32_t t0 = millis();
+              while ((uint32_t)(millis() - t0) < 80UL) {
+                updateGPS();
+                delay(2);
+              }
+            }
             renderCurrentScreen();
           } else if (i == 8) {
             currentScreen = SCREEN_ABOUT_FW;
@@ -17013,6 +16823,47 @@ void handleScreenTap(int16_t x, int16_t y) {
           } else if (i == 5) {
             currentScreen = SCREEN_VOLTAGE_DIVIDER;
             renderCurrentScreen();
+          } else if (i == 6) {
+            currentScreen = SCREEN_NOTE_CHART;
+            stopNoteChartTone();
+            renderCurrentScreen();
+          } else if (i == 7) {
+            currentScreen = SCREEN_PCB_TRACE;
+            renderCurrentScreen();
+          } else if (i == 8) {
+            currentScreen = SCREEN_WIFI_SDR;
+            startWifiSdr();
+            renderCurrentScreen();
+          }
+          break;
+        }
+      }
+    }
+    // Handle taps on main menu page 6 items (Wi-Fi CSI, Wi-Fi AP, NASA EPIC photo)
+    else if (mainMenuPage == 5) {
+      for (int8_t i = 0; i < 9; i++) {
+        if (MENU_LABELS_PAGE6[i][0] == '\0') continue;
+        int16_t cx, cy;
+        getHexGridCenter(i, cx, cy);
+        int32_t dx = x - cx;
+        int32_t dy = y - (cy - 4);
+        if ((dx * dx + dy * dy) <= (28 * 28)) {
+          if (i == 0) {
+            currentScreen = SCREEN_WIFI_CSI;
+            wifiCsiMode = WIFI_CSI_MODE_PROMISC; // Default to Promiscuous mode on launch
+            startWifiCsi();
+            renderCurrentScreen();
+          } else if (i == 1) {
+            wifiApView = WIFI_AP_VIEW_MAIN;
+            wifiApKbHint[0] = '\0';
+            currentScreen = SCREEN_WIFI_AP;
+            renderCurrentScreen();
+          } else if (i == 2) {
+            stopTouchVibrationNow();
+            nasaEpicView = NASA_EPIC_VIEW_PHOTO;
+            currentScreen = SCREEN_NASA_EPIC;
+            requestNasaEpicFetch();
+            renderCurrentScreen();
           }
           break;
         }
@@ -17020,194 +16871,16 @@ void handleScreenTap(int16_t x, int16_t y) {
     }
   }
   else if (currentScreen == SCREEN_CALENDAR) {
-    // Exit to main menu on top-left X tap
-    if (x <= 44 && y <= 34) {
-      currentScreen = SCREEN_MAIN_MENU;
-      renderCurrentScreen();
-      return;
-    }
-
-    // Change year via triangle buttons
-    if (y >= 35 && y <= 57) {
-      if (x >= 10 && x <= 60) {
-        calYear = (calYear > 2000) ? (uint16_t)(calYear - 1) : 2099;
-        renderCurrentScreen();
-        return;
-      } else if (x >= 180 && x <= 230) {
-        calYear = (calYear < 2099) ? (uint16_t)(calYear + 1) : 2000;
-        renderCurrentScreen();
-        return;
-      }
-    }
-
-    // Change month via triangle buttons
-    if (y >= 60 && y <= 82) {
-      if (x >= 10 && x <= 60) {
-        if (calMonth > 1) {
-          calMonth--;
-        } else {
-          calMonth = 12;
-          calYear = (calYear > 2000) ? (uint16_t)(calYear - 1) : 2099;
-        }
-        renderCurrentScreen();
-        return;
-      } else if (x >= 180 && x <= 230) {
-        if (calMonth < 12) {
-          calMonth++;
-        } else {
-          calMonth = 1;
-          calYear = (calYear < 2099) ? (uint16_t)(calYear + 1) : 2000;
-        }
-        renderCurrentScreen();
-        return;
-      }
-    }
+    handleCalendarScreenTap(x, y);
   }
   else if (currentScreen == SCREEN_CLOCK) {
-    if (x <= 44 && y <= 34) {
-      isEditingClock = false;
-      currentScreen = SCREEN_MAIN_MENU;
-      renderCurrentScreen();
-      return;
-    }
-
-    if (x >= 196 && y <= 34) {
-      if (!isEditingClock) {
-        editTime = rtcTime;
-        activeField = FIELD_HOUR;
-        isEditingClock = true;
-      } else {
-        writeRTC(editTime);
-        rtcTime = editTime;
-        isEditingClock = false;
-      }
-      renderCurrentScreen();
-      return;
-    }
-
-    if (isEditingClock) {
-      if (y >= 70 && y <= 114) {
-        if (x < 52)                   activeField = FIELD_HOUR;
-        else if (x >= 52 && x < 100)  activeField = FIELD_MIN;
-        else if (x >= 100 && x < 152) activeField = FIELD_SEC;
-        else                          activeField = FIELD_UTC;
-        renderCurrentScreen();
-        return;
-      }
-
-      if (y >= 120 && y <= 165) {
-        if (x < 48)                  activeField = FIELD_DAY;
-        else if (x >= 48 && x < 92)  activeField = FIELD_MONTH;
-        else if (x >= 92 && x < 172) activeField = FIELD_YEAR;
-        else                         activeField = FIELD_DOW;
-        renderCurrentScreen();
-        return;
-      }
-
-      if (y >= 180 && x >= 6 && x <= 60) {
-        adjustClockField(-1);
-        renderCurrentScreen();
-        return;
-      }
-
-      // GPS clock sync button
-      if (y >= 180 && x >= 61 && x <= 119) {
-        syncClockFromGPS();
-        renderCurrentScreen();
-        return;
-      }
-
-      // NTP clock sync button
-      if (y >= 180 && x >= 121 && x <= 179) {
-        syncClockFromNTP();
-        renderCurrentScreen();
-        return;
-      }
-
-      if (y >= 180 && x >= 180 && x <= 234) {
-        adjustClockField(+1);
-        renderCurrentScreen();
-        return;
-      }
-    }
+    handleClockScreenTap(x, y);
   }
   else if (currentScreen == SCREEN_GPS) {
-    if (x <= 44 && y <= 34) {
-      currentScreen = SCREEN_MAIN_MENU;
-      renderCurrentScreen();
-      return;
-    }
-    // Top-right button cycles GPS pages (1/3 -> 2/3 -> 3/3)
-    if (x >= 196 && y <= 34) {
-      gpsPage = (uint8_t)((gpsPage + 1) % GPS_PAGE_COUNT);
-      renderCurrentScreen();
-      return;
-    }
+    handleGpsScreenTap(x, y);
   }
   else if (currentScreen == SCREEN_CALC) {
-    if (x <= 44 && y <= 34) {
-      currentScreen = SCREEN_MAIN_MENU;
-      renderCurrentScreen();
-      return;
-    }
-
-    if (x >= 196 && y <= 34) {
-      uint8_t prevPage = calcPage;
-      calcPage = (uint8_t)((calcPage + 1) % 5);
-      calcSecondPage = (calcPage != 0);
-      if (calcPage == 4 && prevPage != 4) {
-        syncCalcToBaseConverter();
-      } else if (prevPage == 4 && calcPage == 0) {
-        syncBaseConverterToCalc();
-      }
-      renderCurrentScreen();
-      return;
-    }
-
-    if (y >= 68) {
-      if (calcPage == 0) {
-        int8_t row = (int8_t)((y - 69) / 34);
-        int8_t col = (int8_t)((x - 6) / 57);
-        row = constrain(row, (int8_t)0, (int8_t)4);
-        col = constrain(col, (int8_t)0, (int8_t)3);
-        if (row == 4 && col == 1) col = 0;
-        handleCalcPage1Button(CALC_PAGE1_LABELS[row][col]);
-      } else if (calcPage == 1) {
-        int8_t row = (int8_t)((y - 69) / 42);
-        int8_t col = (int8_t)((x - 6) / 57);
-        row = constrain(row, (int8_t)0, (int8_t)3);
-        col = constrain(col, (int8_t)0, (int8_t)3);
-        handleCalcPage2Button((int8_t)(row * 4 + col));
-      } else if (calcPage == 2) {
-        int8_t row = (int8_t)((y - 69) / 42);
-        int8_t col = (int8_t)((x - 6) / 57);
-        row = constrain(row, (int8_t)0, (int8_t)3);
-        col = constrain(col, (int8_t)0, (int8_t)3);
-        if (row < 3) {
-          handleCalcPage3Button((int8_t)(row * 4 + col));
-        } else {
-          handleCalcPage3Button((col < 2) ? 12 : 13);
-        }
-      } else if (calcPage == 3) {
-        // Page 4 (inverse hyperbolic functions, 3x2 grid)
-        int8_t row = (int8_t)((y - 72) / 55);
-        int8_t col = (x < 120) ? 0 : 1;
-        row = constrain(row, (int8_t)0, (int8_t)2);
-        handleCalcPage4Button((int8_t)(row * 2 + col));
-      } else {
-        // Page 5 (number base converter: top row BIN/OCT/DEC/HEX, 5x4 keypad below)
-        int8_t col = (int8_t)((x - 6) / 57);
-        col = constrain(col, (int8_t)0, (int8_t)3);
-        if (y <= 94) {
-          handleCalcPage5BaseSelect(CALC_PAGE5_BASE_VALS[col]);
-        } else {
-          int8_t row = (int8_t)((y - 96) / 28);
-          row = constrain(row, (int8_t)0, (int8_t)4);
-          handleCalcPage5Key(CALC_PAGE5_KEYS[row][col]);
-        }
-      }
-      renderCurrentScreen();
-    }
+    handleCalcScreenTap(x, y);
   }
   else if (currentScreen == SCREEN_EARTH) {
     if (x <= 44 && y <= 34) {
@@ -17224,66 +16897,10 @@ void handleScreenTap(int16_t x, int16_t y) {
     }
   }
   else if (currentScreen == SCREEN_STEPS) {
-    if (x <= 44 && y <= 34) {
-      currentScreen = SCREEN_MAIN_MENU;
-      renderCurrentScreen();
-      return;
-    }
-
-    if (x >= 196 && y <= 34) {
-      resetBma423HardwareSteps();
-      saveStepCountToFlash(true);
-      renderCurrentScreen();
-      return;
-    }
+    handleStepsScreenTap(x, y);
   }
   else if (currentScreen == SCREEN_IR) {
-    if (x <= 44 && y <= 34) {
-      irSettingsPage = false;
-      currentScreen = SCREEN_MAIN_MENU;
-      renderCurrentScreen();
-      return;
-    }
-
-    if (x >= 196 && y <= 34) {
-      irSettingsPage = !irSettingsPage;
-      renderCurrentScreen();
-      return;
-    }
-
-    if (!irSettingsPage) {
-      if (y >= 68) {
-        int8_t row = (int8_t)((y - 69) / 34);
-        row = constrain(row, (int8_t)0, (int8_t)4);
-        if (row == 4) {
-          if (x < 62) {
-            handleIrButton("0");
-          } else if (x < 147) {
-            handleIrButton("Test LED");
-          } else {
-            handleIrButton("Send");
-          }
-        } else {
-          int8_t col = (int8_t)((x - 6) / 57);
-          col = constrain(col, (int8_t)0, (int8_t)3);
-          handleIrButton(IR_PAD_LABELS[row][col]);
-        }
-        renderCurrentScreen();
-      }
-    } else {
-      if (y >= 80 && y <= 126) {
-        if (x >= 10 && x <= 78)        irProtocol = IR_PROTO_NEC;
-        else if (x >= 86 && x <= 154)  irProtocol = IR_PROTO_RC5;
-        else if (x >= 162 && x <= 230) irProtocol = IR_PROTO_RC6;
-        renderCurrentScreen();
-      } else if (y >= 152 && y <= 198) {
-        if (x >= 10 && x <= 78)        irCarrierKhz = 33;
-        else if (x >= 86 && x <= 154)  irCarrierKhz = 36;
-        else if (x >= 162 && x <= 230) irCarrierKhz = 38;
-        initIrLedc(irCarrierKhz);
-        renderCurrentScreen();
-      }
-    }
+    handleIrScreenTap(x, y);
   }
   else if (currentScreen == SCREEN_INCLINOMETER) {
     // Exit to main menu on top-left X tap
@@ -17500,382 +17117,7 @@ void handleScreenTap(int16_t x, int16_t y) {
     }
   }
   else if (currentScreen == SCREEN_SETTINGS) {
-    // Top-left X -> return to main menu (reverting unsaved brightness)
-    if (x <= 44 && y <= 34) {
-      if (settingsView == SETTINGS_VIEW_BRIGHTNESS) {
-        tft.setBrightness(getFullBrightnessPwm());
-      }
-      settingsSliderDragging = false;
-      touchSensSliderDragging = false;
-      settingsView = SETTINGS_VIEW_LIST;
-      currentScreen = SCREEN_MAIN_MENU;
-      renderCurrentScreen();
-      return;
-    }
-
-    if (settingsView == SETTINGS_VIEW_LIST) {
-      uint8_t maxOffset = (SETTINGS_ITEM_COUNT > SETTINGS_VISIBLE_ROWS)
-                            ? (uint8_t)(SETTINGS_ITEM_COUNT - SETTINGS_VISIBLE_ROWS)
-                            : 0;
-      // Scroll UP button on top-right
-      if (x >= 196 && x <= 239 && y >= 32 && y <= 96) {
-        if (settingsScrollOffset > 0) {
-          settingsScrollOffset--;
-          renderCurrentScreen();
-        }
-        return;
-      }
-      // Scroll DOWN button on bottom-right
-      if (x >= 196 && x <= 239 && y >= 174 && y <= 239) {
-        if (settingsScrollOffset < maxOffset) {
-          settingsScrollOffset++;
-          renderCurrentScreen();
-        }
-        return;
-      }
-
-      // Select settings item accounting for scroll offset (4 visible rows: y = 36 + i * 50)
-      if (x >= 6 && x <= 194 && y >= 36 && y < 236) {
-        uint8_t row = (uint8_t)((y - 36) / 50);
-        uint8_t itemIdx = (uint8_t)(settingsScrollOffset + row);
-        if (itemIdx == 0) {
-          editWifiEnabled     = settingWifiEnabled;
-          editWifiAutoConnect = settingWifiAutoConnect;
-          settingsView = SETTINGS_VIEW_WIFI_AUTO;
-          renderCurrentScreen();
-          return;
-        }
-        if (itemIdx == 1) {
-          editDisplayBrightness = (settingDisplayBrightness < BRIGHTNESS_MIN_PCT)
-                                    ? BRIGHTNESS_MIN_PCT
-                                    : settingDisplayBrightness;
-          settingsView = SETTINGS_VIEW_BRIGHTNESS;
-          renderCurrentScreen();
-          return;
-        }
-        if (itemIdx == 2) {
-          editDisplayTimeIdx = findDisplayTimeOptionIdx(settingDisplayLightSec);
-          settingsView = SETTINGS_VIEW_LIGHT_TIME;
-          renderCurrentScreen();
-          return;
-        }
-        if (itemIdx == 3) {
-          editTouchVibration = settingTouchVibration;
-          settingsView = SETTINGS_VIEW_TOUCH_VIB;
-          renderCurrentScreen();
-          return;
-        }
-        if (itemIdx == 4) {
-          editTouchSensitivity = settingTouchSensitivity;
-          editWakeTapCount = settingWakeTapCount;
-          touchSensSliderDragging = false;
-          settingsView = SETTINGS_VIEW_TOUCH_SENS;
-          renderCurrentScreen();
-          return;
-        }
-        if (itemIdx == 5) {
-          editChargeCurrentMa = settingChargeCurrentMa;
-          settingsView = SETTINGS_VIEW_CHARGE_CURR;
-          renderCurrentScreen();
-          return;
-        }
-        if (itemIdx == 6) {
-          editPowerGps  = settingPowerGps;
-          editPowerLora = settingPowerLora;
-          settingsView = SETTINGS_VIEW_POWER;
-          renderCurrentScreen();
-          return;
-        }
-        if (itemIdx == 7) {
-          editWakeOnTouch  = settingWakeOnTouch;
-          editWakeOnBma423 = settingWakeOnBma423;
-          editWakeOnButton = settingWakeOnButton;
-          settingsView = SETTINGS_VIEW_WAKE_CONDITION;
-          renderCurrentScreen();
-          return;
-        }
-      }
-      return;
-    }
-
-    if (settingsView == SETTINGS_VIEW_WIFI_AUTO) {
-      // Row 1: Global "Wi-Fi enabled" toggle
-      if (x >= 12 && x <= 228 && y >= 64 && y <= 112) {
-        editWifiEnabled = !editWifiEnabled;
-        renderCurrentScreen();
-        return;
-      }
-      // Row 2: "Wi-Fi autoconnect" toggle
-      if (x >= 12 && x <= 228 && y >= 114 && y <= 164) {
-        editWifiAutoConnect = !editWifiAutoConnect;
-        renderCurrentScreen();
-        return;
-      }
-      // Cancel -> return to list without saving
-      if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      // OK -> save to Flash, apply Wi-Fi power state, and return to list
-      if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
-        settingWifiEnabled     = editWifiEnabled;
-        settingWifiAutoConnect = editWifiAutoConnect;
-        saveWatchSettings();
-        applyWifiPowerState();
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      return;
-    }
-
-    if (settingsView == SETTINGS_VIEW_BRIGHTNESS) {
-      // Tap brightness slider (5-100%, min 5%)
-      if (x >= 10 && x <= 230 && y >= 102 && y <= 162) {
-        int32_t pct = (int32_t)BRIGHTNESS_MIN_PCT + ((int32_t)(x - 22) * (100L - (int32_t)BRIGHTNESS_MIN_PCT) + 98L) / 196L;
-        if (pct < BRIGHTNESS_MIN_PCT) pct = BRIGHTNESS_MIN_PCT;
-        if (pct > 100) pct = 100;
-        editDisplayBrightness = (uint8_t)pct;
-        settingsSliderDragging = true;
-        tft.setBrightness(getBrightnessPwmFromPercent(editDisplayBrightness));
-        renderCurrentScreen();
-        return;
-      }
-      // Cancel -> restore previous brightness and return to list
-      if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
-        settingsSliderDragging = false;
-        tft.setBrightness(getFullBrightnessPwm());
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      // OK -> save brightness to Flash (>= 5%), apply, and return to list
-      if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
-        settingsSliderDragging = false;
-        if (editDisplayBrightness < BRIGHTNESS_MIN_PCT) editDisplayBrightness = BRIGHTNESS_MIN_PCT;
-        settingDisplayBrightness = editDisplayBrightness;
-        saveWatchSettings();
-        tft.setBrightness(getFullBrightnessPwm());
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      return;
-    }
-
-    if (settingsView == SETTINGS_VIEW_LIGHT_TIME) {
-      // Left/right arrows for display backlight timeout
-      if (x >= 8 && x <= 64 && y >= 78 && y <= 144) {
-        if (editDisplayTimeIdx > 0) {
-          editDisplayTimeIdx--;
-          renderCurrentScreen();
-        }
-        return;
-      }
-      if (x >= 176 && x <= 232 && y >= 78 && y <= 144) {
-        if (editDisplayTimeIdx + 1 < DISPLAY_TIME_OPT_COUNT) {
-          editDisplayTimeIdx++;
-          renderCurrentScreen();
-        }
-        return;
-      }
-      // Cancel -> return to list without saving
-      if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      // OK -> save to Flash and apply to backlight timer
-      if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
-        settingDisplayLightSec = DISPLAY_TIME_OPTIONS[editDisplayTimeIdx];
-        saveWatchSettings();
-        lastTouchMs = millis();
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      return;
-    }
-
-    if (settingsView == SETTINGS_VIEW_TOUCH_VIB) {
-      // Toggle touch vibration switch
-      if (x >= 56 && x <= 184 && y >= 72 && y <= 140) {
-        editTouchVibration = !editTouchVibration;
-        renderCurrentScreen();
-        return;
-      }
-      // Cancel -> return to list without saving
-      if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      // OK -> save toggle state to Flash and return to list
-      if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
-        settingTouchVibration = editTouchVibration;
-        saveWatchSettings();
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      return;
-    }
-
-    if (settingsView == SETTINGS_VIEW_TOUCH_SENS) {
-      // Touch sensitivity slider (FT6236 reg 0x80: 100..180)
-      if (x >= 10 && x <= 230 && y >= 62 && y <= 106) {
-        int32_t val = (int32_t)TOUCH_SENS_MIN_VAL + ((int32_t)(x - 22) * (int32_t)(TOUCH_SENS_MAX_VAL - TOUCH_SENS_MIN_VAL) + 98L) / 196L;
-        if (val < TOUCH_SENS_MIN_VAL) val = TOUCH_SENS_MIN_VAL;
-        if (val > TOUCH_SENS_MAX_VAL) val = TOUCH_SENS_MAX_VAL;
-        editTouchSensitivity = (uint8_t)val;
-        touchSensSliderDragging = true;
-        renderCurrentScreen();
-        return;
-      }
-      // Screen wake gesture selector: 2x TAP (left) / 3x TAP (right)
-      if (y >= 122 && y <= 168) {
-        if (x >= 10 && x <= 118) {
-          editWakeTapCount = 2;
-          renderCurrentScreen();
-          return;
-        }
-        if (x >= 122 && x <= 230) {
-          editWakeTapCount = 3;
-          renderCurrentScreen();
-          return;
-        }
-      }
-      // Cancel -> return to list without saving
-      if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
-        touchSensSliderDragging = false;
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      // OK -> save settings to Flash, apply to FT6236/FT6336U, and return to list
-      if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
-        touchSensSliderDragging = false;
-        settingTouchSensitivity = editTouchSensitivity;
-        settingWakeTapCount = (editWakeTapCount == 3) ? 3 : 2;
-        saveWatchSettings();
-        initTouchScreen();
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      return;
-    }
-
-    if (settingsView == SETTINGS_VIEW_CHARGE_CURR) {
-      // 4 charge current option buttons: 100, 200, 300, 400 mA
-      for (uint8_t i = 0; i < CHARGE_CURRENT_OPT_COUNT; i++) {
-        int16_t bx = (i % 2 == 0) ? 14 : 124;
-        int16_t by = (i < 2) ? 74 : 124;
-        if (x >= bx && x <= bx + 102 && y >= by && y <= by + 42) {
-          editChargeCurrentMa = CHARGE_CURRENT_OPTIONS[i];
-          renderCurrentScreen();
-          return;
-        }
-      }
-      // Cancel -> return to list without saving
-      if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      // OK -> save charge current to Flash, apply to AXP2101, and return to list
-      if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
-        settingChargeCurrentMa = editChargeCurrentMa;
-        saveWatchSettings();
-        applyAxp2101PowerSettings();
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      return;
-    }
-
-    if (settingsView == SETTINGS_VIEW_POWER) {
-      // Row 1: GPS power (BLDO1) toggle
-      if (x >= 12 && x <= 228 && y >= 72 && y <= 116) {
-        editPowerGps = !editPowerGps;
-        renderCurrentScreen();
-        return;
-      }
-      // Row 2: LoRa power (ALDO4) toggle
-      if (x >= 12 && x <= 228 && y >= 122 && y <= 166) {
-        editPowerLora = !editPowerLora;
-        renderCurrentScreen();
-        return;
-      }
-      // Cancel -> return to list without saving
-      if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      // OK -> save GPS/LoRa power enables to Flash, set GPS UART Hi-Z if disabled, apply AXP2101 rails, return to list
-      if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
-        settingPowerGps  = editPowerGps;
-        settingPowerLora = editPowerLora;
-        saveWatchSettings();
-        if (!settingPowerGps) {
-          applyGpsUartState(); // Put GPS RX/TX into high-impedance INPUT before cutting BLDO1
-        }
-        applyAxp2101PowerSettings();
-        if (settingPowerGps) {
-          delay(10);
-          applyGpsUartState(); // Start GPS UART after BLDO1 power rail stabilizes
-        }
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      return;
-    }
-
-    if (settingsView == SETTINGS_VIEW_WAKE_CONDITION) {
-      // Row 1: Touch wake (TOUCH_INT_PIN / IO16)
-      if (x >= 12 && x <= 228 && y >= 50 && y <= 89) {
-        editWakeOnTouch = !editWakeOnTouch;
-        renderCurrentScreen();
-        return;
-      }
-      // Row 2: BMA423 interrupt wake (IO14)
-      if (x >= 12 && x <= 228 && y >= 90 && y <= 129) {
-        editWakeOnBma423 = !editWakeOnBma423;
-        renderCurrentScreen();
-        return;
-      }
-      // Row 3: Button wake (IO0)
-      if (x >= 12 && x <= 228 && y >= 130 && y <= 169) {
-        editWakeOnButton = !editWakeOnButton;
-        renderCurrentScreen();
-        return;
-      }
-      // Cancel -> discard edits and return to Settings list
-      if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      // OK -> save wake-up conditions to Flash (requires >= 1 enabled source), apply BMA423 INT1, return to list
-      if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
-        if (!editWakeOnTouch && !editWakeOnBma423 && !editWakeOnButton) {
-          return;
-        }
-        settingWakeOnTouch  = editWakeOnTouch;
-        settingWakeOnBma423 = editWakeOnBma423;
-        settingWakeOnButton = editWakeOnButton;
-        saveWatchSettings();
-        configureBma423WakeInterrupt();
-        settingsView = SETTINGS_VIEW_LIST;
-        renderCurrentScreen();
-        return;
-      }
-      return;
-    }
+    handleSettingsScreenTap(x, y);
   }
   else if (currentScreen == SCREEN_ASCII) {
     // Top-left X -> return to main menu
@@ -18398,8 +17640,8 @@ void handleScreenTap(int16_t x, int16_t y) {
       return;
     }
 
-    uint8_t maxOffset = (SYS_INFO_ROW_COUNT > SYS_INFO_VISIBLE_ROWS)
-                          ? (uint8_t)(SYS_INFO_ROW_COUNT - SYS_INFO_VISIBLE_ROWS)
+    uint8_t maxOffset = (sysInfoActiveRows > SYS_INFO_VISIBLE_ROWS)
+                          ? (uint8_t)(sysInfoActiveRows - SYS_INFO_VISIBLE_ROWS)
                           : 0;
     // Scroll UP button on top-right
     if (x >= 196 && x <= 239 && y >= 32 && y <= 100) {
@@ -19116,6 +18358,205 @@ void handleScreenTap(int16_t x, int16_t y) {
       return;
     }
   }
+  else if (currentScreen == SCREEN_NOTE_CHART) {
+    // Top-left X -> stop preview tone and return to main menu
+    if (x <= 44 && y <= 34) {
+      stopNoteChartTone();
+      currentScreen = SCREEN_MAIN_MENU;
+      renderCurrentScreen();
+      return;
+    }
+    // Top-right SND / MUTE toggle
+    if (x >= 196 && y <= 34) {
+      noteChartSoundOn = !noteChartSoundOn;
+      if (!noteChartSoundOn) {
+        stopNoteChartTone();
+      }
+      renderCurrentScreen();
+      return;
+    }
+    // Octave selector (< / >)
+    if (y >= 72 && y <= 96) {
+      if (x <= 50 && noteChartOctave > 0) {
+        noteChartOctave--;
+        playNoteChartTone(noteChartOctave, noteChartSelected);
+        renderCurrentScreen();
+      } else if (x >= 190 && noteChartOctave < 8) {
+        noteChartOctave++;
+        playNoteChartTone(noteChartOctave, noteChartSelected);
+        renderCurrentScreen();
+      }
+      return;
+    }
+    // 2x6 chromatic note table grid (y = 99..236)
+    if (y >= 99 && y <= 236 && x >= 6 && x <= 234) {
+      uint8_t row = (uint8_t)((y - 99) / 23);
+      if (row > 5) row = 5;
+      uint8_t col = (x < 120) ? 0 : 1;
+      noteChartSelected = (uint8_t)(col * 6 + row);
+      playNoteChartTone(noteChartOctave, noteChartSelected);
+      renderCurrentScreen();
+      return;
+    }
+  }
+  else if (currentScreen == SCREEN_PCB_TRACE) {
+    // Top-left X -> return to main menu
+    if (x <= 44 && y <= 34) {
+      currentScreen = SCREEN_MAIN_MENU;
+      renderCurrentScreen();
+      return;
+    }
+    // Top-right EXT / INT copper layer toggle
+    if (x >= 196 && y <= 34) {
+      pcbInternalLayer = !pcbInternalLayer;
+      renderCurrentScreen();
+      return;
+    }
+    // 1. Current I SpinBox (y = 110..151)
+    if (y >= 110 && y <= 151) {
+      int16_t step = PCB_CUR_STEPS[pcbCurrentStepIdx];
+      if (x <= 50) {
+        pcbCurrentTenthsA -= step;
+        if (pcbCurrentTenthsA < PCB_CUR_MIN_TENTHS) pcbCurrentTenthsA = PCB_CUR_MIN_TENTHS;
+        renderCurrentScreen();
+      } else if (x >= 190) {
+        pcbCurrentTenthsA += step;
+        if (pcbCurrentTenthsA > PCB_CUR_MAX_TENTHS) pcbCurrentTenthsA = PCB_CUR_MAX_TENTHS;
+        renderCurrentScreen();
+      } else {
+        pcbCurrentStepIdx = (uint8_t)((pcbCurrentStepIdx + 1) % 4);
+        renderCurrentScreen();
+      }
+      return;
+    }
+    // 2. Temp rise dT SpinBox (y = 152..193)
+    if (y >= 152 && y <= 193) {
+      int16_t step = (int16_t)PCB_DT_STEPS[pcbTempStepIdx];
+      if (x <= 50) {
+        int16_t nv = (int16_t)pcbTempRiseC - step;
+        pcbTempRiseC = (nv < 5) ? 5 : (uint8_t)nv;
+        renderCurrentScreen();
+      } else if (x >= 190) {
+        int16_t nv = (int16_t)pcbTempRiseC + step;
+        pcbTempRiseC = (nv > 100) ? 100 : (uint8_t)nv;
+        renderCurrentScreen();
+      } else {
+        pcbTempStepIdx = (uint8_t)((pcbTempStepIdx + 1) % 3);
+        renderCurrentScreen();
+      }
+      return;
+    }
+    // 3. Copper thickness oz SpinBox (y = 194..238)
+    if (y >= 194 && y <= 238) {
+      if (x <= 50) {
+        if (pcbCopperIdx > 0) pcbCopperIdx--;
+        renderCurrentScreen();
+      } else if (x >= 190) {
+        if (pcbCopperIdx < 5) pcbCopperIdx++;
+        renderCurrentScreen();
+      } else {
+        pcbInternalLayer = !pcbInternalLayer;
+        renderCurrentScreen();
+      }
+      return;
+    }
+  }
+  else if (currentScreen == SCREEN_WIFI_SDR) {
+    // Top-left X -> stop Wi-Fi SDR promiscuous receiver and return to main menu
+    if (x <= 44 && y <= 34) {
+      stopWifiSdr();
+      currentScreen = SCREEN_MAIN_MENU;
+      renderCurrentScreen();
+      return;
+    }
+    if (!settingWifiEnabled) return;
+    // Top-right SCAN / LOCK mode toggle
+    if (x >= 196 && y <= 34) {
+      wifiSdrLockMode = !wifiSdrLockMode;
+      wifiSdrScanChan = wifiSdrTuneChan;
+      esp_wifi_set_channel(wifiSdrScanChan, WIFI_SECOND_CHAN_NONE);
+      renderCurrentScreen();
+      return;
+    }
+    // Tap directly on spectrum or waterfall to tune channel 1..13
+    if (x >= 6 && x <= 234 && y >= 56 && y <= 187) {
+      int32_t ch = 1 + ((int32_t)(x - 6) * (WIFI_SDR_CHANNELS - 1) + 114) / 228;
+      if (ch < 1) ch = 1;
+      if (ch > WIFI_SDR_CHANNELS) ch = WIFI_SDR_CHANNELS;
+      wifiSdrTuneChan = (uint8_t)ch;
+      if (wifiSdrLockMode) {
+        wifiSdrScanChan = wifiSdrTuneChan;
+        esp_wifi_set_channel(wifiSdrScanChan, WIFI_SECOND_CHAN_NONE);
+      }
+      renderCurrentScreen();
+      return;
+    }
+    // Bottom controls bar (y = 208..238)
+    if (y >= 208 && y <= 238) {
+      if (x <= 64) {
+        wifiSdrTuneChan = (wifiSdrTuneChan > 1) ? (uint8_t)(wifiSdrTuneChan - 1) : WIFI_SDR_CHANNELS;
+        if (wifiSdrLockMode) {
+          wifiSdrScanChan = wifiSdrTuneChan;
+          esp_wifi_set_channel(wifiSdrScanChan, WIFI_SECOND_CHAN_NONE);
+        }
+        renderCurrentScreen();
+      } else if (x <= 128) {
+        resetWifiSdrPeaks();
+        renderCurrentScreen();
+      } else if (x <= 178) {
+        wifiSdrAudioDemod = !wifiSdrAudioDemod;
+        if (!wifiSdrAudioDemod) {
+          stopCwToneAudio();
+        }
+        renderCurrentScreen();
+      } else {
+        wifiSdrTuneChan = (uint8_t)((wifiSdrTuneChan % WIFI_SDR_CHANNELS) + 1);
+        if (wifiSdrLockMode) {
+          wifiSdrScanChan = wifiSdrTuneChan;
+          esp_wifi_set_channel(wifiSdrScanChan, WIFI_SECOND_CHAN_NONE);
+        }
+        renderCurrentScreen();
+      }
+      return;
+    }
+  }
+  else if (currentScreen == SCREEN_WIFI_CSI) {
+    // Top-left X -> stop Wi-Fi CSI capture and return to main menu
+    if (x <= 44 && y <= 34) {
+      stopWifiCsi();
+      currentScreen = SCREEN_MAIN_MENU;
+      renderCurrentScreen();
+      return;
+    }
+    if (!settingWifiEnabled) return;
+    // Top-right channel pill -> step channel in Promiscuous mode
+    if (x >= 190 && y <= 34) {
+      if (wifiCsiMode == WIFI_CSI_MODE_PROMISC) {
+        wifiCsiChannel = (uint8_t)((wifiCsiChannel % 13) + 1);
+        esp_wifi_set_channel(wifiCsiChannel, WIFI_SECOND_CHAN_NONE);
+        wifiCsiStartBaselineCalibration();
+        renderCurrentScreen();
+      }
+      return;
+    }
+    // Bottom controls bar (y = 200..238): Mode toggle (Promiscuous <-> STA) & Set Baseline
+    if (y >= 200 && y <= 238) {
+      if (x >= 4 && x <= 118) {
+        wifiCsiToggleMode();
+        renderCurrentScreen();
+      } else if (x >= 122 && x <= 236) {
+        wifiCsiStartBaselineCalibration();
+        renderCurrentScreen();
+      }
+      return;
+    }
+  }
+  else if (currentScreen == SCREEN_WIFI_AP) {
+    handleWifiApScreenTap(x, y);
+  }
+  else if (currentScreen == SCREEN_NASA_EPIC) {
+    handleNasaEpicScreenTap(x, y);
+  }
   else if (currentScreen == SCREEN_BT_MOUSE) {
     // Top-left X -> disconnect and disable Bluetooth HID Mouse, then return to main menu
     if (x <= 44 && y <= 34) {
@@ -19218,6 +18659,22 @@ void disableRadiosForLightSleep() {
   bleStackInitialized = false;
   btStop();
 
+  if (wifiJamActive) {
+    stopWifiJamDetect();
+  }
+  if (wifiSdrActive) {
+    stopWifiSdr();
+  }
+  if (wifiCsiActive) {
+    stopWifiCsi();
+  }
+  if (wifiApActive) {
+    stopWifiAp();
+  }
+  stopNoteChartTone();
+  stopSoundGenerator();
+  stopCwToneAudio();
+
   wifiBgScanning = false;
   WiFi.scanDelete();
   WiFi.disconnect(true, false);
@@ -19313,9 +18770,9 @@ void enterDisplayOffLightSleep() {
   // 8. Sleep loop: remain in Light Sleep until a valid wake condition occurs
   bool wokeValid = false;
   while (!wokeValid) {
-    // Wait briefly for any currently-held wake pin to release HIGH before arming LOW-level sleep
+    // Wait for any currently-held wake pin (e.g., IO0 sleep button or touch) to release HIGH before arming LOW-level sleep
     uint32_t settleStart = millis();
-    while (millis() - settleStart < 350UL) {
+    while (millis() - settleStart < 2000UL) {
       bool anyLow = false;
       if (useTouchWake && digitalRead(TOUCH_INT_PIN) == LOW) anyLow = true;
       if (useButtonWake && digitalRead(WAKE_BUTTON_PIN) == LOW) anyLow = true;
@@ -19371,6 +18828,7 @@ void enterDisplayOffLightSleep() {
   applyAxp2101PowerSettings();
   delay(15);
   reinitDRV2605LAfterSleep();
+  applyCpuFrequencySetting();
   Serial.begin(115200);
 
   setTouchActiveMode();
@@ -19382,18 +18840,30 @@ void enterDisplayOffLightSleep() {
   batteryCharging = readBatteryCharging();
   syncBma423HardwareSteps();
 
-  blState          = BL_STATE_FULL;
-  lastTouchMs      = millis();
-  lastRtcReadMs    = lastTouchMs;
-  wakeTapCounter   = 0;
-  waitingSecondTap = false;
-  touchWasPressed  = (digitalRead(TOUCH_INT_PIN) == LOW);
+  blState           = BL_STATE_FULL;
+  lastTouchMs       = millis();
+  lastRtcReadMs     = lastTouchMs;
+  wakeTapCounter    = 0;
+  waitingSecondTap  = false;
+  touchWasPressed   = (digitalRead(TOUCH_INT_PIN) == LOW);
+  wakeBtnWasPressed = (digitalRead(WAKE_BUTTON_PIN) == LOW);
+  wakeBtnLastEdgeMs = lastTouchMs;
+
+  if (currentScreen == SCREEN_WIFI_SDR && settingWifiEnabled) {
+    startWifiSdr();
+  }
+  if (currentScreen == SCREEN_WIFI_CSI && settingWifiEnabled) {
+    startWifiCsi();
+  }
 
   renderCurrentScreen();
   tft.setBrightness(getFullBrightnessPwm());
 
   // Re-enable Wi-Fi STA for background auto-reconnect only when Wi-Fi is globally enabled
-  if (settingWifiEnabled && settingWifiAutoConnect && savedWifiCount > 0) {
+  if (settingWifiEnabled && settingWifiAutoConnect && savedWifiCount > 0 &&
+      currentScreen != SCREEN_WIFI_SDR &&
+      currentScreen != SCREEN_WIFI_AP &&
+      !(currentScreen == SCREEN_WIFI_CSI && wifiCsiMode == WIFI_CSI_MODE_PROMISC)) {
     WiFi.mode(WIFI_STA);
     lastWifiAutoCheckMs = 0;
   }
@@ -19572,6 +19042,25 @@ void updateTouchAndBacklight() {
     wakeTapCounter = 0;
   }
 
+  // Hardware user button (IO0): pressing in active mode puts the watch into BL_STATE_OFF Light Sleep
+  bool wakeBtnLow = (digitalRead(WAKE_BUTTON_PIN) == LOW);
+  if (!wakeBtnLow) {
+    wakeBtnWasPressed = false;
+  } else if (!wakeBtnWasPressed && blState != BL_STATE_OFF && (now - wakeBtnLastEdgeMs >= 35UL)) {
+    delay(20);
+    if (digitalRead(WAKE_BUTTON_PIN) == LOW) {
+      wakeBtnWasPressed = true;
+      wakeBtnLastEdgeMs = millis();
+      if (activeAlertType == ALERT_NONE && (!wifiApActive || wifiApCanEnterLightSleep())) {
+        blState = BL_STATE_OFF;
+        waitingSecondTap = false;
+        wakeTapCounter = 0;
+        enterDisplayOffLightSleep();
+        return;
+      }
+    }
+  }
+
   // Keep display awake at max brightness during active SOS emergency beacon
   if (currentScreen == SCREEN_SOS && sosActive) {
     lastTouchMs = now;
@@ -19593,6 +19082,16 @@ void updateTouchAndBacklight() {
     lastTouchMs = now;
     if (blState != BL_STATE_FULL) {
       wakeDisplayFromSleep();
+      blState = BL_STATE_FULL;
+      tft.setBrightness(getFullBrightnessPwm());
+    }
+    return;
+  }
+
+  // In Wi-Fi AP mode, monitor connected clients and allow Light Sleep ONLY when nobody is connected
+  if (wifiApActive && !wifiApCanEnterLightSleep()) {
+    lastTouchMs = now;
+    if (blState == BL_STATE_HALF) {
       blState = BL_STATE_FULL;
       tft.setBrightness(getFullBrightnessPwm());
     }
@@ -19626,158 +19125,8 @@ void updateTouchAndBacklight() {
 }
 
 // ============================================================================
-// 10. MIA-M10Q GPS RECEIVER DATA STREAM (FIXED 38400 BAUD)
+// 10. MIA-M10Q GPS RECEIVER DATA STREAM (EXTRACTED TO app_gps.h)
 // ============================================================================
-
-// Update or add satellite entry in gpsSats[] from NMEA $xxGSV
-static void upsertGpsSatellite(char sys, uint8_t prn, int8_t elev, int16_t azim, uint8_t snr) {
-  if (prn == 0) return;
-  uint32_t now = millis();
-  bool inFix = false;
-  for (uint8_t k = 0; k < gpsFixPrnCount; k++) {
-    if (gpsFixPrns[k] == prn) {
-      inFix = true;
-      break;
-    }
-  }
-
-  for (uint8_t i = 0; i < gpsSatCount; i++) {
-    if (gpsSats[i].prn == prn && gpsSats[i].system == sys) {
-      gpsSats[i].elevation  = elev;
-      gpsSats[i].azimuth    = azim;
-      gpsSats[i].snr        = snr;
-      gpsSats[i].usedInFix  = inFix;
-      gpsSats[i].lastSeenMs = now;
-      return;
-    }
-  }
-
-  if (gpsSatCount < GPS_MAX_SATS) {
-    gpsSats[gpsSatCount].prn        = prn;
-    gpsSats[gpsSatCount].system     = sys;
-    gpsSats[gpsSatCount].elevation  = elev;
-    gpsSats[gpsSatCount].azimuth    = azim;
-    gpsSats[gpsSatCount].snr        = snr;
-    gpsSats[gpsSatCount].usedInFix  = inFix;
-    gpsSats[gpsSatCount].lastSeenMs = now;
-    gpsSatCount++;
-  }
-}
-
-// Parse complete NMEA 0183 sentence ($xxGSV and $xxGSA) with checksum verification
-static void parseGpsNmeaSentence(const char* line) {
-  if (!line || line[0] != '$') return;
-  const char* star = strchr(line, '*');
-  if (!star || star[1] == '\0' || star[2] == '\0') return;
-
-  uint8_t calcCs = 0;
-  for (const char* p = line + 1; p < star; p++) {
-    calcCs ^= (uint8_t)(*p);
-  }
-  char csStr[3] = {star[1], star[2], '\0'};
-  uint8_t givenCs = (uint8_t)strtoul(csStr, NULL, 16);
-  if (calcCs != givenCs) return;
-
-  // Copy payload without "$" and "*CS" for comma tokenization
-  char body[96];
-  size_t bodyLen = (size_t)(star - (line + 1));
-  if (bodyLen < 6 || bodyLen >= sizeof(body)) return;
-  memcpy(body, line + 1, bodyLen);
-  body[bodyLen] = '\0';
-
-  char* fields[24];
-  uint8_t fCount = 0;
-  char* cur = body;
-  while (fCount < 24) {
-    fields[fCount++] = cur;
-    char* comma = strchr(cur, ',');
-    if (!comma) break;
-    *comma = '\0';
-    cur = comma + 1;
-  }
-  if (fCount < 4) return;
-
-  const char* talker = fields[0];
-  size_t tLen = strlen(talker);
-  if (tLen < 5) return;
-
-  // Determine GNSS constellation from talker ID (GP, GL, GA, GB/BD)
-  char sys = 'G';
-  if (talker[0] == 'G' && talker[1] == 'L') sys = 'R';
-  else if (talker[0] == 'G' && talker[1] == 'A') sys = 'E';
-  else if ((talker[0] == 'G' && talker[1] == 'B') || (talker[0] == 'B' && talker[1] == 'D')) sys = 'B';
-
-  // $xxGSA: active satellite PRNs used in fix (fields 3..14)
-  if (strcmp(talker + 2, "GSA") == 0) {
-    uint8_t nFix = 0;
-    for (uint8_t i = 3; i <= 14 && i < fCount && nFix < 12; i++) {
-      if (fields[i][0] != '\0') {
-        uint8_t prn = (uint8_t)atoi(fields[i]);
-        if (prn > 0) gpsFixPrns[nFix++] = prn;
-      }
-    }
-    gpsFixPrnCount = nFix;
-    for (uint8_t s = 0; s < gpsSatCount; s++) {
-      bool found = false;
-      for (uint8_t k = 0; k < gpsFixPrnCount; k++) {
-        if (gpsSats[s].prn == gpsFixPrns[k]) {
-          found = true;
-          break;
-        }
-      }
-      gpsSats[s].usedInFix = found;
-    }
-    return;
-  }
-
-  // $xxGSV: satellites in view (groups of 4 fields: PRN, Elev, Azim, SNR)
-  if (strcmp(talker + 2, "GSV") == 0) {
-    for (uint8_t i = 4; (uint8_t)(i + 3) < fCount; i += 4) {
-      if (fields[i][0] == '\0') continue;
-      uint8_t prn   = (uint8_t)atoi(fields[i]);
-      int8_t elev   = (int8_t)atoi(fields[i + 1]);
-      int16_t azim  = (int16_t)atoi(fields[i + 2]);
-      uint8_t snr   = (fields[i + 3][0] != '\0') ? (uint8_t)atoi(fields[i + 3]) : 0;
-      if (elev < 0) elev = 0;
-      if (elev > 90) elev = 90;
-      if (azim < 0) azim = 0;
-      if (azim >= 360) azim = (int16_t)(azim % 360);
-      if (snr > 99) snr = 99;
-      upsertGpsSatellite(sys, prn, elev, azim, snr);
-    }
-  }
-}
-
-// Character-by-character NMEA sentence assembly alongside TinyGPSPlus
-static void feedGpsNmeaChar(char ch) {
-  if (ch == '$') {
-    gpsNmeaPos = 0;
-    gpsNmeaLine[gpsNmeaPos++] = ch;
-    return;
-  }
-  if (gpsNmeaPos == 0) return;
-  if (ch == '\r' || ch == '\n') {
-    gpsNmeaLine[gpsNmeaPos] = '\0';
-    parseGpsNmeaSentence(gpsNmeaLine);
-    gpsNmeaPos = 0;
-    return;
-  }
-  if (gpsNmeaPos < sizeof(gpsNmeaLine) - 1) {
-    gpsNmeaLine[gpsNmeaPos++] = ch;
-  } else {
-    gpsNmeaPos = 0;
-  }
-}
-
-void updateGPS() {
-  if (!settingPowerGps || !gpsUartActive) return;
-  while (GPSSerial.available() > 0) {
-    char ch = (char)GPSSerial.read();
-    lastGpsByteMs = millis();
-    gps.encode(ch);
-    feedGpsNmeaChar(ch);
-  }
-}
 
 // ============================================================================
 // 11. BOOT SPLASH SCREEN, SETUP, AND LOOP
@@ -20435,12 +19784,13 @@ void showBootSplashScreen() {
 }
 
 void setup() {
-  // Lower ESP32-S3 CPU clock to 80 MHz in active mode for power savings
+  // Lower ESP32-S3 CPU clock to 80 MHz initially, then apply saved CPU frequency setting
   setCpuFrequencyMhz(ACTIVE_CPU_FREQ_MHZ);
   Serial.begin(115200);
 
-  // 0. Load saved watch settings from Flash before initializing AXP2101 (charge current & GPS/LoRa rails)
+  // 0. Load saved watch settings from Flash and apply configured CPU clock (80/160/240 MHz)
   loadWatchSettings();
+  applyCpuFrequencySetting();
 
   // 1. Start system I2C0 bus (AXP2101, PCF8563, DRV2605L, BMA423)
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, 400000);
@@ -20485,8 +19835,7 @@ void setup() {
 
   // 8. Initial read of RTC time, battery level/charging, and ESP32/BMA423/AXP2101 temperature sensors
   readRTC(rtcTime);
-  calMonth = rtcTime.month;
-  calYear  = rtcTime.year;
+  syncCalendarToRtcToday();
   batteryPercent  = readBatteryPercent();
   batteryCharging = readBatteryCharging();
   recordEsp32TempSample();
@@ -20584,6 +19933,22 @@ void loop() {
       renderCurrentScreen();
     }
   }
+  // Auto-stop Note chart preview tone after 320 ms (powers DLDO1 speaker amp back OFF)
+  if (noteChartToneEndMs != 0 && (int32_t)(millis() - noteChartToneEndMs) >= 0) {
+    stopNoteChartTone();
+  }
+  // Live 2.4 GHz Wi-Fi SDR promiscuous spectrum + waterfall update while screen is open
+  if (currentScreen == SCREEN_WIFI_SDR && wifiSdrActive && blState != BL_STATE_OFF) {
+    updateWifiSdr();
+  }
+  // Live Wi-Fi CSI motion detection update while screen is open
+  if (currentScreen == SCREEN_WIFI_CSI && wifiCsiActive && blState != BL_STATE_OFF) {
+    updateWifiCsi();
+  }
+  // Monitor Wi-Fi SoftAP connected clients & sleep-guard activity
+  if (wifiApActive) {
+    updateWifiAp();
+  }
   // Non-blocking subnet ARP scan while Hosts scan screen is open
   if (currentScreen == SCREEN_HOSTS_SCAN && hostsScanRunning) {
     updateHostsScan();
@@ -20624,6 +19989,10 @@ void loop() {
   if (currentScreen == SCREEN_SUN_ACTIVITY && sunFetchPending) {
     fetchSunActivityNow();
   }
+  // Deferred NASA DSCOVR EPIC PSRAM photo download after rendering Loading splash
+  if (currentScreen == SCREEN_NASA_EPIC && nasaEpicFetchPending) {
+    fetchNasaEpicPhotoNow();
+  }
   if (now - lastRtcReadMs >= 1000UL) {
     lastRtcReadMs = now;
     readRTC(rtcTime);
@@ -20633,6 +20002,10 @@ void loop() {
 
     if (now - lastStepSaveMs >= STEP_SAVE_INTERVAL_MS) {
       saveStepCountToFlash(false);
+    }
+
+    if (currentScreen == SCREEN_SYSTEM_INFO && settingPowerGps && blState != BL_STATE_OFF) {
+      pollGpsUbxSystemInfo(false);
     }
 
     if (blState != BL_STATE_OFF && !earthDragging && currentScreen != SCREEN_SOS) {
