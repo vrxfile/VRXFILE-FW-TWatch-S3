@@ -360,27 +360,36 @@ void drawSettingsScreen() {
 
     int16_t r2Y = 116;
     bool autoEffOn = editWifiEnabled && editWifiAutoConnect;
-    canvas.fillRoundRect(12, r2Y, 216, 44, 8, COLOR_HEX_FILL);
-    canvas.drawRoundRect(12, r2Y, 216, 44, 8, autoEffOn ? COLOR_GREEN : COLOR_HEX_BORDER);
+    uint16_t r2Fill   = editWifiEnabled ? COLOR_HEX_FILL : COLOR_TOPBAR;
+    uint16_t r2Border = autoEffOn ? COLOR_GREEN : COLOR_HEX_BORDER;
+    canvas.fillRoundRect(12, r2Y, 216, 44, 8, r2Fill);
+    canvas.drawRoundRect(12, r2Y, 216, 44, 8, r2Border);
     if (!isEn) {
-      drawUiText(uiStr(UIS_WIFI_AUTO), 20, r2Y + 6, editWifiEnabled ? COLOR_TEXT : COLOR_SUBTEXT, COLOR_HEX_FILL, 1, 0, 0);
-      drawUiText(editWifiAutoConnect ? uiStr(UIS_AUTO_JOIN_ON) : uiStr(UIS_AUTO_JOIN_OFF),
-                 20, r2Y + 26, autoEffOn ? COLOR_GREEN : COLOR_SUBTEXT, COLOR_HEX_FILL, 1, 0, 0);
+      drawUiText(uiStr(UIS_WIFI_AUTO), 20, r2Y + 6, editWifiEnabled ? COLOR_TEXT : COLOR_SUBTEXT, r2Fill, 1, 0, 0);
+      drawUiText(editWifiEnabled
+                   ? (editWifiAutoConnect ? uiStr(UIS_AUTO_JOIN_ON) : uiStr(UIS_AUTO_JOIN_OFF))
+                   : uiStr(UIS_DISABLED),
+                 20, r2Y + 26, autoEffOn ? COLOR_GREEN : COLOR_SUBTEXT, r2Fill, 1, 0, 0);
     } else {
       canvas.setTextDatum(top_left);
       canvas.setFont(&fonts::Font2);
-      canvas.setTextColor(editWifiEnabled ? COLOR_TEXT : COLOR_SUBTEXT, COLOR_HEX_FILL);
+      canvas.setTextColor(editWifiEnabled ? COLOR_TEXT : COLOR_SUBTEXT, r2Fill);
       canvas.drawString("Wi-Fi autoconnect", 20, r2Y + 7);
       canvas.setFont(&fonts::Font0);
-      canvas.setTextColor(autoEffOn ? COLOR_GREEN : COLOR_SUBTEXT, COLOR_HEX_FILL);
-      canvas.drawString(editWifiAutoConnect ? "Auto-join ON" : "Auto-join OFF", 20, r2Y + 29);
+      canvas.setTextColor(autoEffOn ? COLOR_GREEN : COLOR_SUBTEXT, r2Fill);
+      canvas.drawString(editWifiEnabled
+                          ? (editWifiAutoConnect ? "Auto-join ON" : "Auto-join OFF")
+                          : "Disabled (Wi-Fi OFF)",
+                        20, r2Y + 29);
     }
 
     int16_t sw2X = 166, sw2Y = r2Y + 10;
-    canvas.fillRoundRect(sw2X, sw2Y, 52, 24, 12, autoEffOn ? COLOR_HEX_ACTIVE : COLOR_TOPBAR);
-    canvas.drawRoundRect(sw2X, sw2Y, 52, 24, 12, autoEffOn ? COLOR_GREEN : COLOR_SUBTEXT);
-    canvas.fillCircle(editWifiAutoConnect ? (sw2X + 40) : (sw2X + 12), sw2Y + 12, 9,
-                      autoEffOn ? COLOR_GREEN : COLOR_SUBTEXT);
+    uint16_t sw2Fill   = autoEffOn ? COLOR_HEX_ACTIVE : (editWifiEnabled ? COLOR_TOPBAR : COLOR_BG);
+    uint16_t sw2Border = autoEffOn ? COLOR_GREEN : (editWifiEnabled ? COLOR_SUBTEXT : COLOR_HEX_BORDER);
+    uint16_t sw2Knob   = autoEffOn ? COLOR_GREEN : (editWifiEnabled ? COLOR_SUBTEXT : COLOR_HEX_BORDER);
+    canvas.fillRoundRect(sw2X, sw2Y, 52, 24, 12, sw2Fill);
+    canvas.drawRoundRect(sw2X, sw2Y, 52, 24, 12, sw2Border);
+    canvas.fillCircle(autoEffOn ? (sw2X + 40) : (sw2X + 12), sw2Y + 12, 9, sw2Knob);
   }
   else if (settingsView == SETTINGS_VIEW_BRIGHTNESS) {
     uint8_t shownBri = editDisplayBrightness;
@@ -1115,8 +1124,9 @@ void handleSettingsScreenTap(int16_t x, int16_t y) {
       renderCurrentScreen();
       return;
     }
-    // Row 2: "Wi-Fi autoconnect" toggle
+    // Row 2: "Wi-Fi autoconnect" toggle (deactivated when Wi-Fi is disabled)
     if (x >= 12 && x <= 228 && y >= 114 && y <= 164) {
+      if (!editWifiEnabled) return;
       editWifiAutoConnect = !editWifiAutoConnect;
       renderCurrentScreen();
       return;
@@ -1196,13 +1206,15 @@ void handleSettingsScreenTap(int16_t x, int16_t y) {
       renderCurrentScreen();
       return;
     }
-    // OK -> save to Flash and apply to backlight timer
+    // OK -> save to Flash and reset backlight idle timer so watch never sleeps immediately
     if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
       settingDisplayLightSec = DISPLAY_TIME_OPTIONS[editDisplayTimeIdx];
       saveWatchSettings();
-      lastTouchMs = millis();
+      blState = BL_STATE_FULL;
+      tft.setBrightness(getFullBrightnessPwm());
       settingsView = SETTINGS_VIEW_LIST;
       renderCurrentScreen();
+      lastTouchMs = millis();
       return;
     }
     return;

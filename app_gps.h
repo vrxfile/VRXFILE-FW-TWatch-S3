@@ -4,18 +4,21 @@
 // ============================================================================
 // GPS MODULE (SCREEN_GPS)
 // Extracted from VRXFILE-FW-TWatch-S3.ino: UART control, NMEA GSV/GSA parser,
-// u-blox UBX-MON-VER / UBX-MON-RF parser & poller, 3-page UI, and touch handler.
+// u-blox UBX-MON-VER / UBX-MON-RF / UBX-NAV-STATUS parser & poller, 5-page UI,
+// and touch handler.
 // ============================================================================
 
-// Reset cached u-blox UBX-MON-VER / UBX-MON-RF telemetry and binary RX state
+// Reset cached u-blox UBX-MON-VER / UBX-MON-RF / UBX-NAV-STATUS telemetry and binary RX state
 void resetGpsUbxState() {
   memset(&gpsMonVer, 0, sizeof(gpsMonVer));
   memset(&gpsMonRf, 0, sizeof(gpsMonRf));
+  memset(&gpsNavStatus, 0, sizeof(gpsNavStatus));
   ubxRxState = UBX_RX_SYNC1;
   ubxRxLen = 0;
   ubxRxIdx = 0;
-  lastGpsUbxVerPollMs = 0;
-  lastGpsUbxRfPollMs  = 0;
+  lastGpsUbxVerPollMs       = 0;
+  lastGpsUbxRfPollMs        = 0;
+  lastGpsUbxNavStatusPollMs = 0;
 }
 
 // Configure GPS UART pins: active UART when GPS is enabled, high-impedance INPUT when GPS is disabled
@@ -37,16 +40,22 @@ void applyGpsUartState() {
   }
 }
 
-// 3-page toggle button in top-right corner of GPS screen (1/3, 2/3, 3/3)
+// 5-page toggle button in top-right corner of GPS screen (1/5 .. 5/5)
 void drawTopRightGpsPageIcon() {
   uint16_t col = COLOR_ACCENT;
-  const char* lbl = "1/3";
+  const char* lbl = "1/5";
   if (gpsPage == 1) {
     col = COLOR_GREEN;
-    lbl = "2/3";
+    lbl = "2/5";
   } else if (gpsPage == 2) {
     col = COLOR_WARN;
-    lbl = "3/3";
+    lbl = "3/5";
+  } else if (gpsPage == 3) {
+    col = 0x07FF; // Cyan for UBX-MON-VER / UBX-MON-RF
+    lbl = "4/5";
+  } else if (gpsPage == 4) {
+    col = 0xF81F; // Magenta for UBX-NAV-STATUS
+    lbl = "5/5";
   }
 
   canvas.fillRoundRect(204, 2, 32, 24, 6, COLOR_HEX_FILL);
@@ -312,7 +321,308 @@ void drawGpsSnrChartScreen() {
   canvas.drawString("35+ dB", 179, 230);
 }
 
-// Draw GPS screen (3 pages: telemetry data, satellite skyplot, SNR chart)
+// Helper formatters for u-blox UBX-MON-RF & UBX-NAV-STATUS status codes
+static const char* getGpsUbxAntStatusLabel(uint8_t s) {
+  switch (s) {
+    case 0: return "INIT";
+    case 1: return "UNK";
+    case 2: return "OK";
+    case 3: return "SHORT";
+    case 4: return "OPEN";
+    default: return "?";
+  }
+}
+
+static const char* getGpsUbxAntPowerLabel(uint8_t p) {
+  switch (p) {
+    case 0: return "OFF";
+    case 1: return "ON";
+    case 2: return "UNK";
+    default: return "?";
+  }
+}
+
+static const char* getGpsUbxJamStateLabel(uint8_t j) {
+  switch (j) {
+    case 1: return "OK";
+    case 2: return "WARN";
+    case 3: return "CRIT";
+    default: return "UNK";
+  }
+}
+
+static const char* getGpsUbxFixLabel(uint8_t fixType) {
+  switch (fixType) {
+    case 0: return "No Fix";
+    case 1: return "DeadReck";
+    case 2: return "2D Fix";
+    case 3: return "3D Fix";
+    case 4: return "GNSS+DR";
+    case 5: return "TimeOnly";
+    default: return "Unknown";
+  }
+}
+
+static const char* getGpsUbxPsmLabel(uint8_t psm) {
+  switch (psm) {
+    case 0: return "ACQ";
+    case 1: return "TRK";
+    case 2: return "OPT";
+    case 3: return "INACT";
+    default: return "?";
+  }
+}
+
+static const char* getGpsUbxSpoofLabel(uint8_t spoof) {
+  switch (spoof) {
+    case 0: return "UNK";
+    case 1: return "NONE";
+    case 2: return "INDIC";
+    case 3: return "MULTI";
+    default: return "?";
+  }
+}
+
+static const char* getGpsUbxCarrSolnLabel(uint8_t carr) {
+  switch (carr) {
+    case 0: return "NONE";
+    case 1: return "FLOAT";
+    case 2: return "FIXED";
+    default: return "?";
+  }
+}
+
+// GPS page 4: UBX-MON-VER (0x0A 0x04) & UBX-MON-RF (0x0A 0x38) diagnostic screen
+void drawGpsUbxMonScreen() {
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextDatum(middle_left);
+  canvas.setTextColor(0x07FF, COLOR_BG);
+  canvas.drawString("UBX-MON-VER & RF", 8, 36);
+
+  canvas.setTextDatum(middle_right);
+  bool gpsOn = settingPowerGps;
+  canvas.setTextColor(gpsOn ? COLOR_GREEN : COLOR_RED, COLOR_BG);
+  canvas.drawString(gpsOn ? "MIA-M10Q" : "GPS OFF", 234, 36);
+
+  // Card 1: UBX-MON-VER (0x0A 0x04)
+  canvas.fillRoundRect(6, 46, 228, 76, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(6, 46, 228, 76, 6, COLOR_ACCENT);
+
+  canvas.setTextDatum(top_left);
+  canvas.setTextColor(COLOR_ACCENT, COLOR_HEX_FILL);
+  canvas.drawString("UBX-MON-VER (0x0A 0x04)", 12, 52);
+
+  char buf[44];
+  if (!gpsOn) {
+    canvas.setTextColor(COLOR_WARN, COLOR_HEX_FILL);
+    canvas.drawString("Enable GPS power in Settings", 12, 74);
+  } else if (!gpsMonVer.valid) {
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+    canvas.drawString("Polling UBX-MON-VER...", 12, 74);
+  } else {
+    canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
+    snprintf(buf, sizeof(buf), "SW: %.28s", gpsMonVer.swVersion[0] ? gpsMonVer.swVersion : "--");
+    canvas.drawString(buf, 12, 67);
+
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+    snprintf(buf, sizeof(buf), "HW: %.10s  PROT: %.10s",
+             gpsMonVer.hwVersion[0] ? gpsMonVer.hwVersion : "--",
+             gpsMonVer.protVer[0] ? gpsMonVer.protVer : "--");
+    canvas.drawString(buf, 12, 82);
+
+    snprintf(buf, sizeof(buf), "MOD: %.26s", gpsMonVer.modName[0] ? gpsMonVer.modName : "--");
+    canvas.setTextColor(COLOR_GREEN, COLOR_HEX_FILL);
+    canvas.drawString(buf, 12, 96);
+
+    snprintf(buf, sizeof(buf), "GNSS: %.26s", gpsMonVer.extSummary[0] ? gpsMonVer.extSummary : "--");
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+    canvas.drawString(buf, 12, 109);
+  }
+
+  // Card 2: UBX-MON-RF (0x0A 0x38)
+  canvas.fillRoundRect(6, 128, 228, 106, 6, COLOR_HEX_FILL);
+  uint16_t rfBd = COLOR_HEX_BORDER;
+  if (gpsMonRf.valid) {
+    if (gpsMonRf.jammingState == 3) rfBd = COLOR_RED;
+    else if (gpsMonRf.jammingState == 2) rfBd = COLOR_WARN;
+    else rfBd = COLOR_GREEN;
+  }
+  canvas.drawRoundRect(6, 128, 228, 106, 6, rfBd);
+
+  canvas.setTextDatum(top_left);
+  canvas.setTextColor(COLOR_ACCENT, COLOR_HEX_FILL);
+  canvas.drawString("UBX-MON-RF (0x0A 0x38)", 12, 134);
+
+  if (!gpsOn) {
+    canvas.setTextColor(COLOR_WARN, COLOR_HEX_FILL);
+    canvas.drawString("RF monitor inactive", 12, 158);
+  } else if (!gpsMonRf.valid) {
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+    canvas.drawString("Polling UBX-MON-RF...", 12, 158);
+  } else {
+    uint8_t agcPct = (uint8_t)(((uint32_t)gpsMonRf.agcCnt * 100UL) / 8191UL);
+    uint8_t jamPct = (uint8_t)(((uint32_t)gpsMonRf.jamInd * 100UL) / 255UL);
+    uint16_t jamCol = (gpsMonRf.jammingState == 3) ? COLOR_RED :
+                      (gpsMonRf.jammingState == 2) ? COLOR_WARN : COLOR_GREEN;
+
+    snprintf(buf, sizeof(buf), "Blk:%u/%u  Ant:%s  Pwr:%s",
+             (unsigned)gpsMonRf.blockId, (unsigned)gpsMonRf.nBlocks,
+             getGpsUbxAntStatusLabel(gpsMonRf.antStatus),
+             getGpsUbxAntPowerLabel(gpsMonRf.antPower));
+    canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
+    canvas.drawString(buf, 12, 150);
+
+    snprintf(buf, sizeof(buf), "Jam:%s  CW:%u%% (%u/255)",
+             getGpsUbxJamStateLabel(gpsMonRf.jammingState),
+             (unsigned)jamPct, (unsigned)gpsMonRf.jamInd);
+    canvas.setTextColor(jamCol, COLOR_HEX_FILL);
+    canvas.drawString(buf, 12, 165);
+
+    snprintf(buf, sizeof(buf), "AGC:%u (%u%%)  Noise:%u/ms",
+             (unsigned)gpsMonRf.agcCnt, (unsigned)agcPct, (unsigned)gpsMonRf.noisePerMS);
+    canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
+    canvas.drawString(buf, 12, 180);
+
+    snprintf(buf, sizeof(buf), "I ofs:%+d mag:%u  Q ofs:%+d mag:%u",
+             (int)gpsMonRf.ofsI, (unsigned)gpsMonRf.magI,
+             (int)gpsMonRf.ofsQ, (unsigned)gpsMonRf.magQ);
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+    canvas.drawString(buf, 12, 196);
+
+    // Compact CW jamming indicator bar
+    canvas.fillRect(12, 214, 214, 10, COLOR_TOPBAR);
+    canvas.drawRect(12, 214, 214, 10, COLOR_HEX_BORDER);
+    int16_t fillW = (int16_t)(((uint32_t)gpsMonRf.jamInd * 212UL) / 255UL);
+    if (fillW > 0) {
+      canvas.fillRect(13, 215, fillW, 8, jamCol);
+    }
+  }
+}
+
+// GPS page 5: UBX-NAV-STATUS (0x01 0x03) navigation fix & integrity telemetry
+void drawGpsUbxNavStatusScreen() {
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextDatum(middle_left);
+  canvas.setTextColor(0xF81F, COLOR_BG);
+  canvas.drawString("UBX-NAV-STATUS", 8, 36);
+
+  canvas.setTextDatum(middle_right);
+  canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
+  canvas.drawString("0x01 0x03", 234, 36);
+
+  bool gpsOn = settingPowerGps;
+  if (!gpsOn) {
+    canvas.fillRoundRect(10, 56, 220, 120, 8, COLOR_HEX_FILL);
+    canvas.drawRoundRect(10, 56, 220, 120, 8, COLOR_WARN);
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(COLOR_WARN, COLOR_HEX_FILL);
+    canvas.drawString("GPS Disabled", 120, 102);
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+    canvas.drawString("Enable GPS power in Settings", 120, 134);
+    return;
+  }
+
+  if (!gpsNavStatus.valid) {
+    canvas.fillRoundRect(10, 56, 220, 120, 8, COLOR_HEX_FILL);
+    canvas.drawRoundRect(10, 56, 220, 120, 8, COLOR_ACCENT);
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(COLOR_ACCENT, COLOR_HEX_FILL);
+    canvas.drawString("Polling NAV-STATUS", 120, 102);
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+    canvas.drawString("Waiting u-blox 0x01 0x03...", 120, 134);
+    return;
+  }
+
+  bool fixOk        = (gpsNavStatus.flags & 0x01) != 0;
+  bool diffSoln     = (gpsNavStatus.flags & 0x02) != 0;
+  bool wknSet       = (gpsNavStatus.flags & 0x04) != 0;
+  bool towSet       = (gpsNavStatus.flags & 0x08) != 0;
+  bool diffCorr     = (gpsNavStatus.fixStat & 0x01) != 0;
+  uint8_t mapMatch  = (uint8_t)((gpsNavStatus.fixStat >> 6) & 0x03);
+  uint8_t psmState  = (uint8_t)(gpsNavStatus.flags2 & 0x03);
+  uint8_t spoofDet  = (uint8_t)((gpsNavStatus.flags2 >> 3) & 0x03);
+  uint8_t carrSoln  = (uint8_t)((gpsNavStatus.flags2 >> 6) & 0x03);
+
+  uint16_t fixCol = (fixOk && gpsNavStatus.gpsFix >= 3) ? COLOR_GREEN :
+                    (gpsNavStatus.gpsFix == 2) ? COLOR_WARN : COLOR_RED;
+
+  // Header card: Fix type + FixOK status
+  canvas.fillRoundRect(6, 46, 228, 44, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(6, 46, 228, 44, 6, fixCol);
+
+  char buf[44];
+  canvas.setTextDatum(middle_left);
+  canvas.setFont(&fonts::Font2);
+  canvas.setTextColor(fixCol, COLOR_HEX_FILL);
+  snprintf(buf, sizeof(buf), "%s (type %u)", getGpsUbxFixLabel(gpsNavStatus.gpsFix), (unsigned)gpsNavStatus.gpsFix);
+  canvas.drawString(buf, 14, 60);
+
+  canvas.setTextDatum(middle_right);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(fixOk ? COLOR_GREEN : COLOR_RED, COLOR_HEX_FILL);
+  canvas.drawString(fixOk ? "FIX OK" : "NO LOCK", 226, 60);
+
+  canvas.setTextDatum(middle_left);
+  canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+  snprintf(buf, sizeof(buf), "iTOW: %" PRIu32 " ms  (%.1fs)",
+           gpsNavStatus.iTOW, (double)gpsNavStatus.iTOW / 1000.0);
+  canvas.drawString(buf, 14, 79);
+
+  // Timing card: TTFF & MSSS
+  canvas.fillRoundRect(6, 95, 228, 44, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(6, 95, 228, 44, 6, COLOR_ACCENT);
+
+  canvas.setTextDatum(top_left);
+  canvas.setTextColor(COLOR_ACCENT, COLOR_HEX_FILL);
+  canvas.drawString("Timing (TTFF / Startup)", 12, 101);
+
+  canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
+  snprintf(buf, sizeof(buf), "TTFF: %.2f s (%" PRIu32 " ms)",
+           (double)gpsNavStatus.ttff / 1000.0, gpsNavStatus.ttff);
+  canvas.drawString(buf, 12, 114);
+
+  canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+  snprintf(buf, sizeof(buf), "MSSS: %.1f s (%" PRIu32 " ms)",
+           (double)gpsNavStatus.msss / 1000.0, gpsNavStatus.msss);
+  canvas.drawString(buf, 12, 126);
+
+  // Flags & Integrity card: flags, fixStat, flags2
+  canvas.fillRoundRect(6, 144, 228, 90, 6, COLOR_HEX_FILL);
+  canvas.drawRoundRect(6, 144, 228, 90, 6, COLOR_HEX_BORDER);
+
+  canvas.setTextColor(COLOR_ACCENT, COLOR_HEX_FILL);
+  canvas.drawString("Flags / FixStat / Security", 12, 150);
+
+  canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
+  snprintf(buf, sizeof(buf), "flags:0x%02X  ok:%u diff:%u wkn:%u tow:%u",
+           (unsigned)gpsNavStatus.flags,
+           (unsigned)(fixOk ? 1 : 0), (unsigned)(diffSoln ? 1 : 0),
+           (unsigned)(wknSet ? 1 : 0), (unsigned)(towSet ? 1 : 0));
+  canvas.drawString(buf, 12, 165);
+
+  snprintf(buf, sizeof(buf), "fixStat:0x%02X  dCorr:%u mapM:%u",
+           (unsigned)gpsNavStatus.fixStat,
+           (unsigned)(diffCorr ? 1 : 0), (unsigned)mapMatch);
+  canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+  canvas.drawString(buf, 12, 180);
+
+  uint16_t spoofCol = (spoofDet >= 2) ? COLOR_RED : (spoofDet == 1 ? COLOR_GREEN : COLOR_SUBTEXT);
+  snprintf(buf, sizeof(buf), "PSM:%s  Carr:%s",
+           getGpsUbxPsmLabel(psmState), getGpsUbxCarrSolnLabel(carrSoln));
+  canvas.setTextColor(COLOR_TEXT, COLOR_HEX_FILL);
+  canvas.drawString(buf, 12, 196);
+
+  snprintf(buf, sizeof(buf), "SpoofDet: %s  (flags2:0x%02X)",
+           getGpsUbxSpoofLabel(spoofDet), (unsigned)gpsNavStatus.flags2);
+  canvas.setTextColor(spoofCol, COLOR_HEX_FILL);
+  canvas.drawString(buf, 12, 212);
+}
+
+// Draw GPS screen (5 pages: telemetry, skyplot, SNR chart, UBX-MON-VER/RF, UBX-NAV-STATUS)
 void drawGpsScreen() {
   canvas.fillScreen(COLOR_BG);
   drawTopStatusBar();
@@ -325,6 +635,14 @@ void drawGpsScreen() {
   }
   if (gpsPage == 2) {
     drawGpsSnrChartScreen();
+    return;
+  }
+  if (gpsPage == 3) {
+    drawGpsUbxMonScreen();
+    return;
+  }
+  if (gpsPage == 4) {
+    drawGpsUbxNavStatusScreen();
     return;
   }
 
@@ -631,6 +949,29 @@ static void parseUbxMonRfPayload(const uint8_t* payload, uint16_t len) {
   gpsMonRf.lastRxMs     = millis();
 }
 
+// Parse UBX-NAV-STATUS (0x01 0x03) 16-byte binary payload
+static void parseUbxNavStatusPayload(const uint8_t* payload, uint16_t len) {
+  if (len < 16) return;
+  gpsNavStatus.iTOW = (uint32_t)payload[0] |
+                      ((uint32_t)payload[1] << 8) |
+                      ((uint32_t)payload[2] << 16) |
+                      ((uint32_t)payload[3] << 24);
+  gpsNavStatus.gpsFix  = payload[4];
+  gpsNavStatus.flags   = payload[5];
+  gpsNavStatus.fixStat = payload[6];
+  gpsNavStatus.flags2  = payload[7];
+  gpsNavStatus.ttff = (uint32_t)payload[8] |
+                      ((uint32_t)payload[9] << 8) |
+                      ((uint32_t)payload[10] << 16) |
+                      ((uint32_t)payload[11] << 24);
+  gpsNavStatus.msss = (uint32_t)payload[12] |
+                      ((uint32_t)payload[13] << 8) |
+                      ((uint32_t)payload[14] << 16) |
+                      ((uint32_t)payload[15] << 24);
+  gpsNavStatus.valid    = true;
+  gpsNavStatus.lastRxMs = millis();
+}
+
 // Feed incoming GPS UART byte into UBX binary frame parser (runs alongside NMEA parser)
 static void feedGpsUbxByte(uint8_t b) {
   switch (ubxRxState) {
@@ -671,7 +1012,7 @@ static void feedGpsUbxByte(uint8_t b) {
       ubxRxIdx = 0;
       if (ubxRxLen == 0) {
         ubxRxState = UBX_RX_CK_A;
-      } else if (ubxRxLen > 512) {
+      } else if (ubxRxLen > UBX_RX_MAX_PAYLOAD) {
         ubxRxState = UBX_RX_SYNC1;
       } else {
         ubxRxState = UBX_RX_PAYLOAD;
@@ -702,6 +1043,10 @@ static void feedGpsUbxByte(uint8_t b) {
           parseUbxMonVerPayload(ubxRxPayload, storedLen);
         } else if (ubxRxClass == UBX_CLASS_MON && ubxRxId == UBX_ID_MON_RF) {
           parseUbxMonRfPayload(ubxRxPayload, storedLen);
+        } else if (ubxRxClass == UBX_CLASS_MON && ubxRxId == UBX_ID_MON_SPAN) {
+          parseUbxMonSpanPayload(ubxRxPayload, storedLen);
+        } else if (ubxRxClass == UBX_CLASS_NAV && ubxRxId == UBX_ID_NAV_STATUS) {
+          parseUbxNavStatusPayload(ubxRxPayload, storedLen);
         }
       }
       ubxRxState = UBX_RX_SYNC1;
@@ -710,7 +1055,7 @@ static void feedGpsUbxByte(uint8_t b) {
 }
 
 // Send an 8-byte zero-payload UBX poll request frame over GPSSerial (when GPS is powered on)
-static void sendUbxPoll(uint8_t msgClass, uint8_t msgId) {
+void sendUbxPoll(uint8_t msgClass, uint8_t msgId) {
   if (!settingPowerGps || !gpsUartActive) return;
   uint8_t frame[8];
   frame[0] = UBX_SYNC1;
@@ -729,7 +1074,7 @@ static void sendUbxPoll(uint8_t msgClass, uint8_t msgId) {
   GPSSerial.write(frame, sizeof(frame));
 }
 
-// Poll UBX-MON-VER and UBX-MON-RF for System info (only while GPS is enabled)
+// Poll UBX-MON-VER and UBX-MON-RF for System info & GPS page 4 (only while GPS is enabled)
 void pollGpsUbxSystemInfo(bool force) {
   if (!settingPowerGps || !gpsUartActive) return;
   uint32_t now = millis();
@@ -740,6 +1085,16 @@ void pollGpsUbxSystemInfo(bool force) {
   if (force || (now - lastGpsUbxRfPollMs >= 2000UL)) {
     sendUbxPoll(UBX_CLASS_MON, UBX_ID_MON_RF);
     lastGpsUbxRfPollMs = now;
+  }
+}
+
+// Poll UBX-NAV-STATUS (0x01 0x03) for GPS page 5 (only while GPS is enabled)
+void pollGpsUbxNavStatus(bool force) {
+  if (!settingPowerGps || !gpsUartActive) return;
+  uint32_t now = millis();
+  if (force || (now - lastGpsUbxNavStatusPollMs >= 1500UL)) {
+    sendUbxPoll(UBX_CLASS_NAV, UBX_ID_NAV_STATUS);
+    lastGpsUbxNavStatusPollMs = now;
   }
 }
 
@@ -763,9 +1118,16 @@ void handleGpsScreenTap(int16_t x, int16_t y) {
     renderCurrentScreen();
     return;
   }
-  // Top-right button cycles GPS pages (1/3 -> 2/3 -> 3/3)
+  // Top-right button cycles GPS pages (1/5 -> 2/5 -> 3/5 -> 4/5 -> 5/5 -> 1/5)
   if (x >= 196 && y <= 34) {
     gpsPage = (uint8_t)((gpsPage + 1) % GPS_PAGE_COUNT);
+    if (settingPowerGps) {
+      if (gpsPage == 3) {
+        pollGpsUbxSystemInfo(true);
+      } else if (gpsPage == 4) {
+        pollGpsUbxNavStatus(true);
+      }
+    }
     renderCurrentScreen();
     return;
   }
