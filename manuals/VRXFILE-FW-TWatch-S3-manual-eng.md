@@ -4,21 +4,21 @@ Alternative firmware for the **LILYGO T-Watch S3 Plus** smartwatch (Version 2.0.
 
 | Parameter | Value |
 | --- | --- |
-| **Firmware Name** | VRXFILE-FW-TWatch-S3 (`VRXFILE-FW-TWatch-S3.ino` + all 54 modular `app_*.h` files + `boot_splash_manul.h`) |
+| **Firmware Name** | VRXFILE-FW-TWatch-S3 (`VRXFILE-FW-TWatch-S3.ino` + all 60 modular `app_*.h` files + `boot_splash_manul.h`) |
 | **Version** | 2.0.0 |
 | **Target Device** | LILYGO T-Watch S3 Plus |
 | **Author** | Rostislav Varzar |
 | **Development Tool** | Created with Google AI Studio (Neon 4) |
 | **Contact & Support** | `vrxfile@mail.ru`, `vrxfile1987@gmail.com` |
-| **Built-in Applications** | 54 applications organized across 6 full main menu pages (9 apps per page) |
+| **Built-in Applications** | 60 applications organized across 7 main menu pages (Pages 1–6 full + 6 games on Page 7) |
 | **Localization & Themes** | 11 interface languages, 10 color styles |
 
 ## Table of Contents & Navigation
 
 | Section | Subsections & Applications |
 | --- | --- |
-| [1. Overview & Purpose](#1-overview-and-purpose) | Firmware scope, 56-file modular architecture, and functional domains |
-| [2. Installation & First Boot](#2-installation-compilation-and-first-boot) | Arduino IDE libraries, 56-file layout, `WEATHER_API_KEY`, startup splash |
+| [1. Overview & Purpose](#1-overview-and-purpose) | Firmware scope, 62-file modular architecture, and functional domains |
+| [2. Installation & First Boot](#2-installation-compilation-and-first-boot) | Arduino IDE libraries, 62-file layout, `WEATHER_API_KEY`, startup splash |
 | [3. Hardware Pinout](#3-hardware-architecture-and-pinout) | Buses, I2C addresses, SX1262 SPI, wake pins, and GPIO assignments |
 | [4. Interface & Power](#4-user-interface-navigation-and-power-management) | [4.1 Status Bar, Menu & Power Gating](#41-top-status-bar-and-main-menu), [4.2 Backlight, Light Sleep & Wake](#42-backlight-light-sleep-and-wake-conditions), [4.3 Background & Flash](#43-background-services-and-flash-persistence) |
 | [5. Page 1: Utilities](#5-main-menu-page-1-utilities-and-navigation) | [5.1 Calendar](#51-calendar), [5.2 Calc](#52-calc-scientific-calculator--base-converter), [5.3 Clock](#53-clock-real-time-clock), [5.4 GPS](#54-gps-mia-m10q-gnss-receiver), [5.5 IR](#55-ir-remote-control), [5.6 Step counter](#56-step-counter), [5.7 Inclinometer](#57-inclinometer), [5.8 Earth / Satellites](#58-earth--satellites), [5.9 Settings](#59-settings) |
@@ -27,15 +27,16 @@ Alternative firmware for the **LILYGO T-Watch S3 Plus** smartwatch (Version 2.0.
 | [8. Page 4: Time & Games](#8-main-menu-page-4-timekeeping-signaling-games-and-vibration) | [8.1 Alarm](#81-alarm), [8.2 Stopwatch](#82-stopwatch), [8.3 Timer](#83-timer), [8.4 Flashlight](#84-flashlight), [8.5 SOS signal](#85-sos-signal), [8.6 Morse code](#86-morse-code), [8.7 Tetris](#87-tetris), [8.8 Paint](#88-paint), [8.9 Accel. spectrometer](#89-accel-spectrometer) |
 | [9. Page 5: BLE HID, Electronics & Wi-Fi SDR](#9-main-menu-page-5-bluetooth-hid-electronics-and-wi-fi-sdr) | [9.1 Bluetooth keyboard](#91-bluetooth-keyboard-ble-hid-keyboard), [9.2 Bluetooth mouse](#92-bluetooth-mouse-ble-hid-air-mouse), [9.3 Bluetooth presenter](#93-bluetooth-presenter-ble-hid-slide-clicker), [9.4 Color table](#94-color-table-rgb--cmyk-reference), [9.5 Resistor table](#95-resistor-table-iec-60062-decoder), [9.6 Voltage divider](#96-voltage-divider-divider-calculator), [9.7 Note chart](#97-note-chart-musical-frequency-reference), [9.8 PCB trace width](#98-pcb-trace-width-ipc-2221-calculator), [9.9 Wi-Fi SDR](#99-wi-fi-sdr-24-ghz-spectrum-analyzer) |
 | [10. Page 6: RF, SDR, Audio Decoders & Physics](#10-main-menu-page-6-rf-sensing-softap-space-imagery-sdr-decoders-and-physics) | [10.1 Wi-Fi CSI](#101-wi-fi-csi-motion-detector), [10.2 Wi-Fi AP](#102-wi-fi-ap-wireless-access-point), [10.3 NASA EPIC photo](#103-nasa-epic-photo-dscovr-earth-imagery), [10.4 GPS SDR](#104-gps-sdr-gnss-l1-spectrum-analyzer), [10.5 Lora SDR](#105-lora-sdr-sx1262-sub-ghz-spectrum-analyzer), [10.6 DTMF table](#106-dtmf-table-itu-t-q23-tone-reference), [10.7 DTMF decoder](#107-dtmf-decoder-microphone-goertzel-decoder), [10.8 Morze decoder](#108-morze-decoder-microphone-morse-decoder), [10.9 Standard Model](#109-standard-model-elementary-particles-reference) |
-| [11. Troubleshooting](#11-troubleshooting) | Common symptoms and recommended actions |
+| [11. Page 7: Board & Arcade Games](#11-main-menu-page-7-classic-board-and-arcade-games) | [11.1 Chess](#111-chess), [11.2 Checkers](#112-checkers), [11.3 Pac-Man](#113-pac-man), [11.4 Arkanoid](#114-arkanoid), [11.5 Flappy Bird](#115-flappy-bird), [11.6 Space Invaders](#116-space-invaders) |
+| [12. Troubleshooting](#12-troubleshooting) | Common symptoms and recommended actions |
 
 ---
 
 ## 1. Overview and Purpose
 
-**VRXFILE-FW-TWatch-S3** is a standalone alternative firmware for the **LILYGO T-Watch S3 Plus** smartwatch, structured as a fully modular Arduino sketch (`VRXFILE-FW-TWatch-S3.ino`, **all 54 pure-ASCII `app_*.h` application headers**, and `boot_splash_manul.h` — **56 files total**) and created with **Google AI Studio (Neon 4)**. It turns the watch into a multifunction engineering, RF diagnostic, audio-decoding, wireless peripheral, and everyday utility device featuring flicker-free 16-bit 240×240 offscreen sprite rendering (automatically offloaded to PSRAM when available to keep internal DRAM free for Wi-Fi, HTTPS, and BLE HID), true ESP32-S3 Light Sleep with stationary-safe sleep-mode step counting, **11 interface languages**, and **10 visual color styles**.
+**VRXFILE-FW-TWatch-S3** is a standalone alternative firmware for the **LILYGO T-Watch S3 Plus** smartwatch, structured as a fully modular Arduino sketch (`VRXFILE-FW-TWatch-S3.ino`, **all 60 pure-ASCII `app_*.h` application headers**, and `boot_splash_manul.h` — **62 files total**) and created with **Google AI Studio (Neon 4)**. It turns the watch into a multifunction engineering, RF diagnostic, audio-decoding, wireless peripheral, classic gaming, and everyday utility device featuring flicker-free 16-bit 240×240 offscreen sprite rendering (automatically offloaded to PSRAM when available to keep internal DRAM free for Wi-Fi, HTTPS, and BLE HID), true ESP32-S3 Light Sleep with stationary-safe sleep-mode step counting, **11 interface languages**, and **10 visual color styles**.
 
-Its **54 built-in applications** across **6 completely full main menu pages** span eight domains:
+Its **60 built-in applications** across **7 main menu pages** span eight domains:
 
 * **Timekeeping and scheduling:** RTC clock with GPS/NTP sync, 5-system multi-calendar (Gregorian, Julian, Islamic, Persian, Hebrew), 2 alarms, stopwatch, countdown timer.
 * **Satellite navigation, space imagery, and orbital tracking:** 5-page GNSS monitor with UBX binary diagnostics (`UBX-MON-VER`, `UBX-MON-RF`, `UBX-NAV-STATUS`), 3D Earth with live satellite orbits, and NASA DSCOVR EPIC satellite Earth photos.
@@ -44,7 +45,7 @@ Its **54 built-in applications** across **6 completely full main menu pages** sp
 * **Sensing, spectral analysis, and acoustic decoding:** triple temperature monitor, 3-axis accelerometer, bubble inclinometer, stationary-safe ASIC/FIFO pedometer, acoustic and vibration FFT spectrometers, waveform generator, ITU-T Q.23 **DTMF table**, real-time microphone **DTMF decoder**, and bilingual (`EN/RU`) microphone **Morze decoder**.
 * **Offline scientific references and electronics calculators:** ASCII/CP1251, Periodic table, **Standard Model** of elementary particles, food E-additives, RGB/CMYK color table, IEC 60062 resistor decoder, voltage divider calculator, musical note chart, IPC-2221 PCB trace width calculator.
 * **Weather and space weather:** PSRAM-buffered WeatherAPI forecasts & astronomy, PSRAM-buffered NOAA SWPC solar & geomagnetic activity.
-* **Emergency and leisure tools:** flashlight, SOS beacon, expanded Morse code table, Tetris, and Paint.
+* **Emergency tools and classic games:** flashlight, SOS beacon, expanded Morse code table, Paint, **Tetris**, **Chess**, **Checkers**, **Pac-Man**, **Arkanoid**, **Flappy Bird**, and **Space Invaders**.
 
 ---
 
@@ -52,18 +53,19 @@ Its **54 built-in applications** across **6 completely full main menu pages** sp
 
 Compile and flash the firmware using the **Arduino IDE** with the ESP32 board support package installed. The codebase supports both ESP32 Arduino Core 3.x (ESP-IDF v5) and Core 2.x, automatically selecting the appropriate I2S and BLE APIs at compile time.
 
-### Sketch Folder Layout (56 Files)
+### Sketch Folder Layout (62 Files)
 
-Place the main `.ino` file and all 55 header files inside the same Arduino sketch directory (`VRXFILE-FW-TWatch-S3/`):
+Place the main `.ino` file and all 61 header files inside the same Arduino sketch directory (`VRXFILE-FW-TWatch-S3/`):
 
 | File | Module Scope |
 | --- | --- |
-| `VRXFILE-FW-TWatch-S3.ino` | Core hardware setup, AXP2101 PMU & Light Sleep, display/touch/I2S/radio drivers, 6-page menu, and modular app dispatchers |
+| `VRXFILE-FW-TWatch-S3.ino` | Core hardware setup, AXP2101 PMU & Light Sleep, display/touch/I2S/radio drivers, 7-page menu, and modular app dispatchers |
 | `boot_splash_manul.h` | Embedded 240×240 baseline JPEG Manul boot splash (`BOOT_SPLASH_MANUL_JPG`, 15,325 bytes in `PROGMEM`) |
 | `app_about_firmware.h` | Firmware version, target hardware, and author credits screen |
 | `app_accel_sensor.h` | 5 Hz 3-axis (`X/Y/Z`) BMA423 acceleration chart |
 | `app_accel_spectrometer.h` | 200 Hz BMA423 128-pt vibration FFT spectrometer and waterfall |
 | `app_alarm.h` | Dual independent alarms with Snooze and wake-on-alert modal |
+| `app_arkanoid.h` | Classic Arkanoid brick-breaker (5×9 bricks, angle paddle physics, 3 lives, multi-level progression) |
 | `app_ascii_table.h` | 256-code ASCII + Windows-1251 Cyrillic table |
 | `app_bt_keyboard.h` | Full 104-key BLE HID keyboard (`T-Watch S3 KB`) across 8 pages with sticky modifiers & host LEDs |
 | `app_bt_mouse.h` | BLE HID tilt air mouse (`T-Watch S3 Mouse`, 40 Hz BMA423) with interactive scroll wheel & buttons |
@@ -71,11 +73,14 @@ Place the main `.ino` file and all 55 header files inside the same Arduino sketc
 | `app_bt_scan.h` | Asynchronous 3 s BLE 5.0 scanner with Wi-Fi coexistence and detail cards |
 | `app_calc.h` | Scientific calculator (`F`–`F4`) and signed BIN/OCT/DEC/HEX base converter (`F5`) |
 | `app_calendar.h` | Multi-calendar engine (Gregorian, Julian, Islamic, Persian, Hebrew via JDN) |
+| `app_checkers.h` | 8×8 Checkers (Draughts) with mandatory jumps, multi-jump chains, kings, and AI / 2P modes |
+| `app_chess.h` | Full-rules 8×8 Chess (check/checkmate/stalemate, castling, en passant, promotion, AI / 2P) |
 | `app_clock.h` | PCF8563 RTC display/editor with GPS and NTP synchronization |
 | `app_color_table.h` | 32-color RGB / CMYK / HEX / RGB565 reference table with detail modal |
 | `app_dtmf_decoder.h` | Real-time PDM microphone 8-frequency Goertzel DTMF decoder |
 | `app_dtmf_table.h` | ITU-T Q.23 16-code DTMF frequency table with dual-tone speaker synthesis |
 | `app_earth_sat.h` | 3D interactive Earth globe with GPS pin and J2 orbits (Kinosputnik & ISS) |
+| `app_flappy_bird.h` | Flappy Bird arcade with parallax night sky, dynamic green pipes, READY start, medals, and high score |
 | `app_flashlight.h` | 8-color screen floodlight with brightness slider and sleep inhibit |
 | `app_food_additives.h` | 100-entry offline food E-additives reference (`E100–E967`) |
 | `app_gps.h` | 5-page MIA-M10Q GNSS monitor and binary UBX parser (`MON-VER`, `MON-RF`, `NAV-STATUS`, `MON-SPAN` dispatch) |
@@ -88,6 +93,7 @@ Place the main `.ino` file and all 55 header files inside the same Arduino sketc
 | `app_morse_decoder.h` | Real-time PDM microphone adaptive Morse decoder with `EN/RU` toggle |
 | `app_nasa_epic.h` | NASA DSCOVR EPIC API downloader and PSRAM JPEG/image viewer |
 | `app_note_chart.h` | Equal-temperament (`A4 = 440 Hz`) musical note chart (`C0–B8`) with MAX98357A tone preview |
+| `app_pacman.h` | 15×15 Pac-Man maze with pellets, power pellets, 4 colored ghosts, warp tunnel, and 3 lives |
 | `app_paint.h` | 120×86 canvas editor with 4 brush styles and Flash save/load |
 | `app_pcb_trace.h` | IPC-2221 copper trace width calculator (`EXT`/`INT`, `mm`/`mil`, 10 cm resistance & voltage drop) |
 | `app_periodic_table.h` | 4-page 118-element Periodic Table with detail cards |
@@ -96,6 +102,7 @@ Place the main `.ino` file and all 55 header files inside the same Arduino sketc
 | `app_sos_signal.h` | Continuous ITU SOS beacon (2400 Hz tone, strobe, vibration) |
 | `app_sound_generator.h` | 20 Hz–12 kHz 6-waveform MAX98357A I2S synthesizer |
 | `app_sound_spectrometer.h` | 16 kHz PDM mic 256-pt FFT acoustic spectrometer and waterfall |
+| `app_space_invaders.h` | Space Invaders arcade with 4×7 alien formation, Mystery UFO, 3 destructible shields, and wave progression |
 | `app_standard_model.h` | 2-page Standard Model of Elementary Particles reference (17 particles + Forces & Legend) |
 | `app_step_counter.h` | Stationary-safe BMA423 hardware ASIC / 25 Hz Light Sleep FIFO pedometer and Flash auto-save |
 | `app_stopwatch.h` | 0.01 s background stopwatch |
@@ -170,7 +177,7 @@ All pin definitions and bus parameters follow the LILYGO T-Watch S3 Plus schemat
 
 A persistent 28-pixel status bar occupies the top of the screen. Left of the clock sits the Wi-Fi icon (green when connected, gray with a red slash when disconnected). The center shows current time (`HH:MM`) and battery percentage. On the right is the battery icon: green fill above 20%, red fill at or below 20%; during charging, the frame turns yellow and a lightning bolt overlays the icon.
 
-The main menu spans **6 completely full pages** of rounded hexagonal tiles in a 3×3 grid (**54 active apps**, 9 per page). Arrows in the top-left and top-right corners cycle menu pages. Inside any app, the top-left red **X** returns to the main menu, while the top-right hosts a context-sensitive action button (page/mode switcher, settings, calendar system, reset, zeroing, or rescan). All UI chrome, labels, and accents dynamically adapt to the selected **Interface language** (11 languages) and **Interface style** (10 themes).
+The main menu spans **7 pages** of rounded hexagonal tiles in a 3×3 grid (**60 active apps**: Pages 1–6 are completely full with 9 apps each, and Page 7 hosts 6 classic board and arcade games). Arrows in the top-left and top-right corners cycle menu pages. Inside any app, the top-left red **X** returns to the main menu, while the top-right hosts a context-sensitive action button (page/mode switcher, settings, calendar system, reset, zeroing, or rescan). All UI chrome, labels, and accents dynamically adapt to the selected **Interface language** (11 languages) and **Interface style** (10 themes).
 
 **Hardware Power-Gated Icons:** Main menu tiles that depend on optional radio rails automatically render dimmed and ignore launches when their radio is disabled in *Settings*:
 * Disabling **GPS power (`BLDO1`)** deactivates **GPS** and **GPS SDR**.
@@ -567,7 +574,61 @@ Interactive 2-page reference for the **Standard Model of Elementary Particles** 
 
 ---
 
-## 11. Troubleshooting
+## 11. Main Menu Page 7: Classic Board and Arcade Games
+
+| Grid Position (3×3) | Application | Summary |
+| --- | --- | --- |
+| Row 1 (1–3) | Chess / Checkers / Pac-Man | Full-rules 8×8 Chess & Draughts (AI / 2P), classic 15×15 Pac-Man |
+| Row 2 (4–6) | Arkanoid / Flappy Bird / Space Invaders | Brick-breaker, side-scrolling Flappy Bird, retro Space Invaders |
+| Row 3 (7–9) | *(reserved slots)* | Available for future firmware modules |
+
+All six games on Page 7 follow the unified **Tetris** screen architecture (`240×240` offscreen sprite, top status bar with red **X** and top-right **RST** restart button, compact HUD strip, responsive touch controls, non-blocking `loop()` scheduling, and a modal **Game Over** dialog with green **OK**).
+
+### 11.1 Chess
+
+Full-rules 8×8 chess engine (`app_chess.h`) supporting both single-player vs. built-in AI and pass-and-play two-player mode:
+
+* **Complete Chess Rules:** Enforces strict legal move generation (king safety & check filtering), **check**, **checkmate**, **stalemate**, 50-move / insufficient-material **draw**, kingside & queenside **castling**, **en passant** captures, and automatic **queen promotion**.
+* **Visual Aids & Controls:** Tap any friendly piece to highlight all legal destination squares (dots for moves, red borders for captures) plus last-move highlighting and red king warning in check. Bottom strip provides **AI / 2P** mode switching and move/turn telemetry; Black AI runs a non-blocking 2-ply minimax search with piece-square tables.
+
+### 11.2 Checkers
+
+Classic 8×8 draughts (`app_checkers.h`) with full tournament capture rules:
+
+* **Mandatory Jumps & Multi-Jump Chains:** Highlights jump-capable pieces whenever a capture is available, enforces mandatory jumps, chains multi-jump sequences automatically on the active piece, and crowns pieces reaching the opposite back rank as **Kings** (4-diagonal movement).
+* **AI / 2P Modes:** Displays live White/Black piece counts and turn indicator; bottom strip toggles **AI / 2P** mode (2-ply Black AI prioritizing captures, multi-jumps, and promotions), while top-right **RST** starts a fresh game.
+
+### 11.3 Pac-Man
+
+Classic arcade maze game (`app_pacman.h`) rendered on a 15×15 blue-walled corridor grid:
+
+* **Maze, Pellets & Ghosts:** Eat small pellets (`+10 pts`) and 4 corner **Power Pellets** (`+50 pts`) to turn all 4 colored ghosts (**Blinky**, **Pinky**, **Inky**, **Clyde**) frightened blue so they can be eaten for `+200 pts` each. Includes a wrap-around horizontal warp tunnel, 3 lives, and progressive level speedup upon clearing all pellets.
+* **Controls & HUD:** Top HUD displays score (`SC`), level (`LV`), remaining lives, and `PLAY/PAUSE` state. Bottom 5-button touch pad provides **`<`**, **`^`**, **`v`**, **`>`**, and **Pause** (`||`), alongside top-right **RST** and a Game Over modal.
+
+### 11.4 Arkanoid
+
+Brick-breaker arcade (`app_arkanoid.h`) with responsive paddle deflection physics:
+
+* **Playfield & Progression:** Features a 5×9 color-coded brick wall (rows worth 50 down to 10 pts), angled ball bounce based on paddle impact offset, 3 lives, and automatic multi-level progression (`+150 pts` level clear bonus with faster ball speed).
+* **Controls:** Steer with the bottom 5 buttons (`<<`, `<`, `>`, `>>`, **Pause**) or tap directly inside the playfield to launch the ball and jump the paddle toward the tapped X position.
+
+### 11.5 Flappy Bird
+
+Side-scrolling arcade (`app_flappy_bird.h`) tuned for quick wrist gameplay:
+
+* **Night-Sky Playfield & Dynamic Difficulty:** Renders twinkling stars, parallax clouds, scrolling ground, a golden animated bird, and 3 paired green pipes whose gap narrows (`48 → 36 px`) and scroll speed increases (`2.15 → 3.6 px/tick`) as score climbs.
+* **Safe Start, Controls & Medals:** Launches in a hovering **`READY`** state until the first flap so you never crash immediately. Flap by tapping anywhere on the playfield or pressing the bottom **FLAP** / **HOP** buttons (plus **Pause** `||` and top-right **RST**). Tracks session `BEST` score and awards **Bronze** (`5+`), **Silver** (`10+`), and **Gold** (`20+`) medals in the Game Over modal.
+
+### 11.6 Space Invaders
+
+Retro arcade shooter (`app_space_invaders.h`) with classic destructible bunkers and wave escalation:
+
+* **Formation, UFO & Shields:** Features a 4×7 animated alien formation across 3 sprite rows (`30 / 20 / 10 pts`) whose march speeds up as fewer invaders remain, periodic **Mystery UFO** flyovers (`+100 pts`), **3 destructible 4×2 green shields** eroded by both player and enemy fire, and wave-clear bonuses (`+200 × wave`).
+* **Controls & HUD:** Top HUD shows score (`SC`), wave (`WV`), 3 life triangles, and `PLAY/PAUSE/OVER` status. Bottom 5 buttons provide **`<<`**, **`<`**, **`FIRE`**, **`>`**, and **Pause** (`||`), and tapping directly inside the arena steers the laser cannon and fires simultaneously.
+
+---
+
+## 12. Troubleshooting
 
 | Symptom / Indicator | Likely Cause | Recommended Action |
 | --- | --- | --- |
