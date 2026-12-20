@@ -119,6 +119,7 @@ static void arkanoidMovePaddle(float dx) {
   arkanoidClampPaddle();
   if (!arkBallLaunched) {
     arkBallLaunched = true;
+    playGameSfx(SFX_ARK_PADDLE);
   }
 }
 
@@ -164,6 +165,7 @@ static void arkanoidStepPhysics() {
         arkScore += 100UL;
         if (arkScore > arkBestScore) arkBestScore = arkScore;
       }
+      playGameSfx(SFX_ARK_POWERUP);
       arkCapType = ARK_CAP_NONE;
     } else if (arkCapY > (float)(ARK_FIELD_Y + ARK_FIELD_H)) {
       arkCapType = ARK_CAP_NONE;
@@ -194,9 +196,11 @@ static void arkanoidStepPhysics() {
     if (arkBallX < leftLim) {
       arkBallX = leftLim;
       arkBallVx = fabsf(arkBallVx);
+      playGameSfx(SFX_ARK_WALL);
     } else if (arkBallX > rightLim) {
       arkBallX = rightLim;
       arkBallVx = -fabsf(arkBallVx);
+      playGameSfx(SFX_ARK_WALL);
     }
 
     // Top arena wall
@@ -204,6 +208,7 @@ static void arkanoidStepPhysics() {
     if (arkBallY < topLim) {
       arkBallY = topLim;
       arkBallVy = fabsf(arkBallVy);
+      playGameSfx(SFX_ARK_WALL);
     }
 
     // Paddle bounce
@@ -223,6 +228,7 @@ static void arkanoidStepPhysics() {
       float vyMag = sqrtf(fmaxf(1.5f, spd * spd - arkBallVx * arkBallVx));
       arkBallVy = -vyMag;
       arkBallY = (float)ARK_PADDLE_Y - ballR - 0.5f;
+      playGameSfx(SFX_ARK_PADDLE);
     }
 
     // Brick collisions
@@ -254,6 +260,7 @@ static void arkanoidStepPhysics() {
             arkScore += 15UL;
           }
           if (arkScore > arkBestScore) arkBestScore = arkScore;
+          playGameSfx(SFX_ARK_BRICK);
           hitBrick = true;
         }
       }
@@ -264,12 +271,14 @@ static void arkanoidStepPhysics() {
       arkScore += 250UL * (uint32_t)arkLevel;
       if (arkScore > arkBestScore) arkBestScore = arkScore;
       if (arkLevel < 99) arkLevel++;
+      playGameSfx(SFX_ARK_WIN);
       arkanoidLoadLevel(arkLevel);
       return;
     }
 
     // Missed bottom edge
     if (arkBallY - ballR > (float)(ARK_FIELD_Y + ARK_FIELD_H)) {
+      playGameSfx(SFX_ARK_LIFE_LOST);
       if (arkLives > 1) {
         arkLives--;
         arkPaddleW = 46.0f;
@@ -478,6 +487,7 @@ void drawArkanoidScreen() {
 void handleArkanoidScreenTap(int16_t x, int16_t y) {
   // Top-left X -> return to main menu
   if (x <= 44 && y <= 34) {
+    stopGameSfx();
     currentScreen = SCREEN_MAIN_MENU;
     renderCurrentScreen();
     return;
@@ -519,6 +529,7 @@ void handleArkanoidScreenTap(int16_t x, int16_t y) {
     arkanoidClampPaddle();
     if (!arkBallLaunched) {
       arkBallLaunched = true;
+      playGameSfx(SFX_ARK_PADDLE);
       lastArkTickMs = millis();
     }
     renderCurrentScreen();

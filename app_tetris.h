@@ -101,6 +101,13 @@ void tetrisLockAndSpawn() {
 
   if (!tetrisCanPlace(tetrisCurType, tetrisCurRot, tetrisCurX, tetrisCurY)) {
     tetrisGameOver = true;
+    playGameSfx(SFX_TET_GAMEOVER);
+  } else if (cleared >= 4) {
+    playGameSfx(SFX_TET_TETRIS);
+  } else if (cleared > 0) {
+    playGameSfx(SFX_TET_LINE);
+  } else {
+    playGameSfx(SFX_TET_DROP);
   }
 }
 
@@ -108,6 +115,7 @@ void tetrisMoveHoriz(int8_t dx) {
   if (tetrisPaused || tetrisGameOver) return;
   if (tetrisCanPlace(tetrisCurType, tetrisCurRot, tetrisCurX + dx, tetrisCurY)) {
     tetrisCurX += dx;
+    playGameSfx(SFX_TET_MOVE);
   }
 }
 
@@ -119,6 +127,7 @@ void tetrisRotateCW() {
     if (tetrisCanPlace(tetrisCurType, nextRot, tetrisCurX + KICKS[k], tetrisCurY)) {
       tetrisCurRot = nextRot;
       tetrisCurX += KICKS[k];
+      playGameSfx(SFX_TET_ROTATE);
       return;
     }
   }
@@ -128,7 +137,10 @@ void tetrisStepDown(bool softDrop) {
   if (tetrisPaused || tetrisGameOver) return;
   if (tetrisCanPlace(tetrisCurType, tetrisCurRot, tetrisCurX, tetrisCurY + 1)) {
     tetrisCurY++;
-    if (softDrop) tetrisScore += 1;
+    if (softDrop) {
+      tetrisScore += 1;
+      playGameSfx(SFX_TET_MOVE);
+    }
   } else {
     tetrisLockAndSpawn();
   }
@@ -323,6 +335,7 @@ void drawTetrisScreen() {
 void handleTetrisScreenTap(int16_t x, int16_t y) {
   // Top-left X -> return to main menu
   if (x <= 44 && y <= 34) {
+    stopGameSfx();
     currentScreen = SCREEN_MAIN_MENU;
     renderCurrentScreen();
     return;

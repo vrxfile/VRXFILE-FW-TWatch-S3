@@ -109,6 +109,7 @@ void soundGeneratorAudioTask(void* arg) {
 void startSoundGenerator() {
   stopAlertRingtone();
   stopCwToneAudio();
+  stopGameSfx();
   stopSoundSpectrometer();
   if (sndGenPlaying) return;
 

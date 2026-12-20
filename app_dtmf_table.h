@@ -147,6 +147,7 @@ void startDtmfTablePlayback(uint8_t idx) {
   if (sosActive) stopSosSignal();
   stopMorsePlayback();
   stopCwToneAudio();
+  stopGameSfx();
 
   dtmfTablePlayingIdx = (int8_t)idx;
   dtmfTableLowHz      = (float)DTMF_TABLE[idx].lowHz;

@@ -291,6 +291,7 @@ void checkersCommitMove(const CheckersMove &m) {
       checkersSelR = m.tr;
       checkersSelC = m.tc;
       checkersChainActive = true;
+      playGameSfx(SFX_CHK_CAPTURE);
       if (checkersVsAi && !checkersWhiteTurn) {
         checkersAiPending = true;
         checkersAiStartMs = millis();
@@ -310,8 +311,17 @@ void checkersCommitMove(const CheckersMove &m) {
   if (nextCount == 0) {
     checkersStatus = checkersWhiteTurn ? CHECKERS_STATUS_BLACK_WINS : CHECKERS_STATUS_WHITE_WINS;
     checkersAiPending = false;
+    bool playerWon = (checkersStatus == CHECKERS_STATUS_WHITE_WINS) || !checkersVsAi;
+    playGameSfx(playerWon ? SFX_CHK_WIN : SFX_CHK_LOSE);
   } else {
     checkersStatus = CHECKERS_STATUS_PLAYING;
+    if (promoted) {
+      playGameSfx(SFX_CHK_KING);
+    } else if (m.isCapture) {
+      playGameSfx(SFX_CHK_CAPTURE);
+    } else {
+      playGameSfx(SFX_CHK_MOVE);
+    }
     if (checkersVsAi && !checkersWhiteTurn) {
       checkersAiPending = true;
       checkersAiStartMs = millis();
@@ -606,12 +616,14 @@ void handleCheckersScreenTap(int16_t x, int16_t y) {
   // Top-left X -> return to main menu
   if (x <= 44 && y <= 34) {
     checkersAiPending = false;
+    stopGameSfx();
     currentScreen = SCREEN_MAIN_MENU;
     renderCurrentScreen();
     return;
   }
   // Top-right RST -> restart game
   if (x >= 194 && y <= 34) {
+    stopGameSfx();
     checkersResetGame();
     renderCurrentScreen();
     return;
@@ -684,6 +696,7 @@ void handleCheckersScreenTap(int16_t x, int16_t y) {
     if (hasMove) {
       checkersSelR = row;
       checkersSelC = col;
+      playGameSfx(SFX_CHESS_SELECT);
     } else {
       checkersSelR = -1;
       checkersSelC = -1;

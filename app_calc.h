@@ -17,10 +17,10 @@ const char* CALC_PAGE1_LABELS[5][4] = {
 
 // 16 button labels for calculator page 2 (includes |x| and rnd)
 const char* CALC_PAGE2_LABELS[16] = {
-  "n!",  "sqrt", "ln",   "lg",
-  "e^x", "2^x",  "10^x", "1/x",
-  "x^2", "x^3",  "x^y",  "x^1/y",
-  "pi",  "e",    "|x|",  "rnd"
+  "n!",  "sqrt",  "ln",   "lg",
+  "e^x", "2^x",   "10^x", "1/x",
+  "x^2", "log_y", "x^y",  "x^1/y",
+  "pi",  "e",     "|x|",  "rnd"
 };
 
 // 14 button labels for calculator page 3 (trigonometric and hyperbolic functions)
@@ -137,11 +137,13 @@ void drawCalcMathSymbol(int8_t funcIndex, int16_t cx, int16_t cy) {
     canvas.setFont(&fonts::Font0);
     canvas.drawString("2", cx + 6, cy - 5);
   } else if (funcIndex == 9) {
-    // Cube symbol: x^3
+    // Arbitrary-base logarithm symbol: log_y(x)
     canvas.setFont(&fonts::Font2);
-    canvas.drawString("x", cx - 4, cy + 2);
+    canvas.drawString("log", cx - 9, cy - 1);
     canvas.setFont(&fonts::Font0);
-    canvas.drawString("3", cx + 6, cy - 5);
+    canvas.drawString("y", cx + 6, cy + 7);
+    canvas.setFont(&fonts::Font2);
+    canvas.drawString("x", cx + 15, cy - 1);
   } else if (funcIndex == 10) {
     // Arbitrary power symbol: x^y
     canvas.setFont(&fonts::Font2);
@@ -213,8 +215,9 @@ void drawCalcScreen() {
     canvas.drawString(calcBaseStr, 228, 49);
   } else {
     if (calcPendingOp != 0) {
-      const char* opLabel = (calcPendingOp == 'r') ? "rt" : NULL;
-      char opStr[3];
+      const char* opLabel = (calcPendingOp == 'r') ? "rt"
+                          : ((calcPendingOp == 'l') ? "log" : NULL);
+      char opStr[4];
       if (opLabel != NULL) {
         snprintf(opStr, sizeof(opStr), "%s", opLabel);
       } else {
@@ -281,7 +284,7 @@ void drawCalcScreen() {
       int16_t bw = 54;
       int16_t bh = 38;
 
-      uint16_t bordCol = (i == 10 || i == 11) ? COLOR_WARN : ((i == 14 || i == 15) ? COLOR_GREEN : COLOR_ACCENT);
+      uint16_t bordCol = (i == 9 || i == 10 || i == 11) ? COLOR_WARN : ((i == 14 || i == 15) ? COLOR_GREEN : COLOR_ACCENT);
       canvas.fillRoundRect(bx, by, bw, bh, 5, COLOR_HEX_ACTIVE);
       canvas.drawRoundRect(bx, by, bw, bh, 5, bordCol);
       drawCalcMathSymbol(i, bx + bw / 2, by + bh / 2);
@@ -480,7 +483,7 @@ void formatCalcComplex(double re, double im) {
   }
 }
 
-// Execute pending calculator binary operation (+, -, *, /, x^y, x^1/y)
+// Execute pending calculator binary operation (+, -, *, /, x^y, x^1/y, log_y(x))
 double evaluateBinaryOp(double a, double b, char op) {
   switch (op) {
     case '+': return a + b;
@@ -509,6 +512,13 @@ double evaluateBinaryOp(double a, double b, char op) {
         return NAN;
       }
       return pow(a, 1.0 / b);
+    case 'l':
+      // Arbitrary-base logarithm: log_b(a) = ln(a) / ln(b)
+      if (a <= 0.0 || b <= 0.0 || fabs(b - 1.0) < 1e-15) {
+        calcError = true;
+        return NAN;
+      }
+      return log(a) / log(b);
   }
   return b;
 }
@@ -628,8 +638,8 @@ void handleCalcPage2Button(int8_t funcIndex) {
 
   double x = atof(calcDisplayStr);
 
-  if (funcIndex == 10 || funcIndex == 11) {
-    char op = (funcIndex == 10) ? '^' : 'r';
+  if (funcIndex == 9 || funcIndex == 10 || funcIndex == 11) {
+    char op = (funcIndex == 9) ? 'l' : ((funcIndex == 10) ? '^' : 'r');
     if (calcPendingOp != 0 && !calcNewInput) {
       calcStoredVal = evaluateBinaryOp(calcStoredVal, x, calcPendingOp);
       formatCalcNumber(calcStoredVal);
@@ -685,7 +695,6 @@ void handleCalcPage2Button(int8_t funcIndex) {
     case 6: res = pow(10.0, x); break;
     case 7: res = (fabs(x) < 1e-15) ? INFINITY : (1.0 / x); break;
     case 8: res = x * x; break;
-    case 9: res = x * x * x; break;
     case 12:
       res = M_PI;
       calcError = false;

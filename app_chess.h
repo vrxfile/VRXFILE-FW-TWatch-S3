@@ -488,6 +488,9 @@ void chessCommitMove(const ChessMove &m) {
   int8_t movingP = chessBoard[m.fr][m.fc];
   int8_t capturedP = chessBoard[m.tr][m.tc];
   bool wasCapture = (capturedP != 0) || ((m.flags & CHESS_FLAG_EP) != 0);
+  bool wasCastle  = ((m.flags & (CHESS_FLAG_CASTLE_K | CHESS_FLAG_CASTLE_Q)) != 0);
+  bool wasPromo   = ((m.flags & CHESS_FLAG_PROMO_Q) != 0) ||
+                    (chessAbsPiece(movingP) == 1 && (m.tr == 0 || m.tr == 7));
 
   // Format compact algebraic notation (e.g., e2-e4 or Nx f6)
   static const char PIECE_CHR[7] = {' ', ' ', 'N', 'B', 'R', 'Q', 'K'};
@@ -542,15 +545,30 @@ void chessCommitMove(const ChessMove &m) {
   if (replyCount == 0) {
     if (chessInCheck) {
       chessStatus = chessWhiteTurn ? CHESS_STATUS_BLACK_WINS : CHESS_STATUS_WHITE_WINS;
+      bool playerWon = (chessStatus == CHESS_STATUS_WHITE_WINS) || !chessVsAi;
+      playGameSfx(playerWon ? SFX_CHESS_WIN : SFX_CHESS_LOSE);
     } else {
       chessStatus = CHESS_STATUS_STALEMATE;
+      playGameSfx(SFX_CHESS_LOSE);
     }
     chessAiPending = false;
   } else if (chessIsInsufficientMaterial(chessBoard) || chessHalfmoveClock >= 100) {
     chessStatus = CHESS_STATUS_DRAW;
     chessAiPending = false;
+    playGameSfx(SFX_CHESS_LOSE);
   } else {
     chessStatus = CHESS_STATUS_PLAYING;
+    if (chessInCheck) {
+      playGameSfx(SFX_CHESS_CHECK);
+    } else if (wasPromo) {
+      playGameSfx(SFX_CHESS_PROMO);
+    } else if (wasCastle) {
+      playGameSfx(SFX_CHESS_CASTLE);
+    } else if (wasCapture) {
+      playGameSfx(SFX_CHESS_CAPTURE);
+    } else {
+      playGameSfx(SFX_CHESS_MOVE);
+    }
     if (chessVsAi && !chessWhiteTurn) {
       chessAiPending = true;
       chessAiStartMs = millis();
@@ -900,12 +918,14 @@ void handleChessScreenTap(int16_t x, int16_t y) {
   // Top-left X -> return to main menu
   if (x <= 44 && y <= 34) {
     chessAiPending = false;
+    stopGameSfx();
     currentScreen = SCREEN_MAIN_MENU;
     renderCurrentScreen();
     return;
   }
   // Top-right RST -> restart game
   if (x >= 194 && y <= 34) {
+    stopGameSfx();
     chessResetGame();
     renderCurrentScreen();
     return;
@@ -969,6 +989,7 @@ void handleChessScreenTap(int16_t x, int16_t y) {
     if (isOwn) {
       chessSelR = row;
       chessSelC = col;
+      playGameSfx(SFX_CHESS_SELECT);
     } else {
       chessSelR = -1;
       chessSelC = -1;

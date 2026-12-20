@@ -115,6 +115,7 @@ static void invadersFirePlayer() {
       invPBullets[i].active = true;
       invPBullets[i].x = invPlayerX;
       invPBullets[i].y = (float)(INV_PLAYER_Y - 7);
+      playGameSfx(SFX_INV_SHOOT);
       return;
     }
   }
@@ -173,6 +174,7 @@ static void invadersStepSimulation() {
       invPBullets[b].active = false;
       invScore += 100;
       if (invScore > invBestScore) invBestScore = invScore;
+      playGameSfx(SFX_INV_UFO);
       continue;
     }
     // Check alien formation hit
@@ -188,6 +190,7 @@ static void invadersStepSimulation() {
           invPBullets[b].active = false;
           invScore += INV_ROW_PTS[r];
           if (invScore > invBestScore) invBestScore = invScore;
+          playGameSfx(SFX_INV_HIT);
           hit = true;
         }
       }
@@ -199,6 +202,7 @@ static void invadersStepSimulation() {
     invScore += (uint32_t)invWave * 200UL;
     if (invScore > invBestScore) invBestScore = invScore;
     if (invWave < 99) invWave++;
+    playGameSfx(SFX_INV_WIN);
     invadersLoadWave(invWave);
     return;
   }
@@ -213,6 +217,7 @@ static void invadersStepSimulation() {
   if (invStepTimer >= cadence) {
     invStepTimer = 0;
     invAnimFrame = !invAnimFrame;
+    playGameSfx(SFX_INV_MARCH);
 
     // Determine active horizontal bounds
     float minX = 240.0f;
@@ -243,6 +248,7 @@ static void invadersStepSimulation() {
     if (maxY + 6.0f >= (float)INV_SHIELD_Y - 1.0f) {
       invLives = 0;
       invGameOver = true;
+      playGameSfx(SFX_INV_PLAYER_HIT);
       return;
     }
 
@@ -291,6 +297,7 @@ static void invadersStepSimulation() {
     }
     if (fabs(invEBullets[e].x - invPlayerX) <= 9.5f && fabs(invEBullets[e].y - (float)INV_PLAYER_Y) <= 6.5f) {
       invEBullets[e].active = false;
+      playGameSfx(SFX_INV_PLAYER_HIT);
       if (invLives > 1) {
         invLives--;
         invPlayerX = 120.0f;
@@ -528,6 +535,7 @@ void drawSpaceInvadersScreen() {
 void handleSpaceInvadersScreenTap(int16_t x, int16_t y) {
   // Top-left X -> return to main menu
   if (x <= 44 && y <= 34) {
+    stopGameSfx();
     currentScreen = SCREEN_MAIN_MENU;
     renderCurrentScreen();
     return;

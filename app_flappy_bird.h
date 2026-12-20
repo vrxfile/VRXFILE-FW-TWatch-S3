@@ -88,6 +88,7 @@ static void flappyDoFlap(float impulse) {
     lastFlpTickMs = millis();
   }
   flpBirdVy = impulse;
+  playGameSfx(SFX_FLP_FLAP);
 }
 
 static void flappyStepPhysics() {
@@ -125,6 +126,7 @@ static void flappyStepPhysics() {
     flpBirdY = maxBirdY;
     flpGameOver = true;
     if (flpScore > flpBestScore) flpBestScore = flpScore;
+    playGameSfx(SFX_FLP_HIT);
     return;
   }
 
@@ -142,6 +144,7 @@ static void flappyStepPhysics() {
       flpPipes[i].scored = true;
       flpScore++;
       if (flpScore > flpBestScore) flpBestScore = flpScore;
+      playGameSfx(SFX_FLP_SCORE);
     }
 
     if (flpPipes[i].x + (float)FLP_PIPE_W < (float)FLP_FIELD_X - 4.0f) {
@@ -166,6 +169,7 @@ static void flappyStepPhysics() {
       if (flpBirdY - hitR < gapTop || flpBirdY + hitR > gapBot) {
         flpGameOver = true;
         if (flpScore > flpBestScore) flpBestScore = flpScore;
+        playGameSfx(SFX_FLP_HIT);
         return;
       }
     }
@@ -388,6 +392,7 @@ void drawFlappyBirdScreen() {
 void handleFlappyBirdScreenTap(int16_t x, int16_t y) {
   // Top-left X -> return to main menu
   if (x <= 44 && y <= 34) {
+    stopGameSfx();
     currentScreen = SCREEN_MAIN_MENU;
     renderCurrentScreen();
     return;

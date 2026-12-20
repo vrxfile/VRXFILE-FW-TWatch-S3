@@ -4,48 +4,50 @@ Alternative firmware for the **LILYGO T-Watch S3 Plus** smartwatch (Version 2.0.
 
 | Parameter | Value |
 | --- | --- |
-| **Firmware Name** | VRXFILE-FW-TWatch-S3 (`VRXFILE-FW-TWatch-S3.ino` + all 60 modular `app_*.h` files + `boot_splash_manul.h`) |
+| **Firmware Name** | VRXFILE-FW-TWatch-S3 (`VRXFILE-FW-TWatch-S3.ino` + all 69 modular `app_*.h` files + `boot_splash_manul.h`) |
 | **Version** | 2.0.0 |
 | **Target Device** | LILYGO T-Watch S3 Plus |
 | **Author** | Rostislav Varzar |
 | **Development Tool** | Created with Google AI Studio (Neon 4) |
 | **Contact & Support** | `vrxfile@mail.ru`, `vrxfile1987@gmail.com` |
-| **Built-in Applications** | 60 applications organized across 7 main menu pages (Pages 1–6 full + 6 games on Page 7) |
-| **Localization & Themes** | 11 interface languages, 10 color styles |
+| **Built-in Applications** | 69 applications organized across 8 main menu pages (Pages 1–7 full + 6 apps on Page 8) |
+| **Localization, Styles & UI** | 11 interface languages, 16 color styles, 8 clock faces, Icons & Pip-Boy menu designs with smooth horizontal swipe |
 
 ## Table of Contents & Navigation
 
 | Section | Subsections & Applications |
 | --- | --- |
-| [1. Overview & Purpose](#1-overview-and-purpose) | Firmware scope, 62-file modular architecture, and functional domains |
-| [2. Installation & First Boot](#2-installation-compilation-and-first-boot) | Arduino IDE libraries, 62-file layout, `WEATHER_API_KEY`, startup splash |
-| [3. Hardware Pinout](#3-hardware-architecture-and-pinout) | Buses, I2C addresses, SX1262 SPI, wake pins, and GPIO assignments |
-| [4. Interface & Power](#4-user-interface-navigation-and-power-management) | [4.1 Status Bar, Menu & Power Gating](#41-top-status-bar-and-main-menu), [4.2 Backlight, Light Sleep & Wake](#42-backlight-light-sleep-and-wake-conditions), [4.3 Background & Flash](#43-background-services-and-flash-persistence) |
-| [5. Page 1: Utilities](#5-main-menu-page-1-utilities-and-navigation) | [5.1 Calendar](#51-calendar), [5.2 Calc](#52-calc-scientific-calculator--base-converter), [5.3 Clock](#53-clock-real-time-clock), [5.4 GPS](#54-gps-mia-m10q-gnss-receiver), [5.5 IR](#55-ir-remote-control), [5.6 Step counter](#56-step-counter), [5.7 Inclinometer](#57-inclinometer), [5.8 Earth / Satellites](#58-earth--satellites), [5.9 Settings](#59-settings) |
+| [1. Overview & Purpose](#1-overview-and-purpose) | Firmware scope, 71-file modular architecture, and functional domains |
+| [2. Installation & First Boot](#2-installation-compilation-and-first-boot) | Arduino IDE libraries, 71-file layout, `WEATHER_API_KEY`, startup splash |
+| [3. Hardware Pinout](#3-hardware-architecture-and-pinout) | Buses, I2C addresses, SX1262 SPI, wake pins, USB D-/D+ TV Out, and GPIO assignments |
+| [4. Interface & Power](#4-user-interface-navigation-and-power-management) | [4.1 Status Bar, Menu & Pip-Boy Mode](#41-top-status-bar-and-main-menu), [4.2 Backlight, Light Sleep & Wake](#42-backlight-light-sleep-and-wake-conditions), [4.3 Background & Flash](#43-background-services-and-flash-persistence) |
+| [5. Page 1: Utilities](#5-main-menu-page-1-utilities-and-navigation) | [5.1 Calendar](#51-calendar), [5.2 Calc](#52-calc-scientific-calculator--base-converter), [5.3 Clock](#53-clock-real-time-clock-8-watch-faces), [5.4 GPS](#54-gps-mia-m10q-gnss-receiver), [5.5 IR](#55-ir-remote-control), [5.6 Step counter](#56-step-counter), [5.7 Inclinometer](#57-inclinometer), [5.8 Earth / Satellites](#58-earth--satellites), [5.9 Settings](#59-settings) |
 | [6. Page 2: Network & Audio](#6-main-menu-page-2-networking-rf-and-audio) | [6.1 Wi-Fi connect](#61-wi-fi-connect), [6.2 Wi-Fi list](#62-wi-fi-list), [6.3 Wi-Fi analyzer](#63-wi-fi-analyzer), [6.4 Wi-Fi info](#64-wi-fi-info), [6.5 Wi-Fi jam detect](#65-wi-fi-jam-detect), [6.6 Hosts scan](#66-hosts-scan), [6.7 Bluetooth scan](#67-bluetooth-scan), [6.8 Sound spectrometer](#68-sound-spectrometer), [6.9 Sound generator](#69-sound-generator) |
 | [7. Page 3: References](#7-main-menu-page-3-references-telemetry-and-weather) | [7.1 ASCII table](#71-ascii-table), [7.2 Periodic table](#72-periodic-table), [7.3 Food e-additives](#73-food-e-additives), [7.4 Temp. sensor](#74-temp-sensor), [7.5 Accel. sensor](#75-accel-sensor), [7.6 Sun activity](#76-sun-activity-noaa-swpc), [7.7 Weather](#77-weather), [7.8 System info](#78-system-info), [7.9 About firmware](#79-about-firmware) |
-| [8. Page 4: Time & Games](#8-main-menu-page-4-timekeeping-signaling-games-and-vibration) | [8.1 Alarm](#81-alarm), [8.2 Stopwatch](#82-stopwatch), [8.3 Timer](#83-timer), [8.4 Flashlight](#84-flashlight), [8.5 SOS signal](#85-sos-signal), [8.6 Morse code](#86-morse-code), [8.7 Tetris](#87-tetris), [8.8 Paint](#88-paint), [8.9 Accel. spectrometer](#89-accel-spectrometer) |
+| [8. Page 4: Time, Diagnostics & Paint](#8-main-menu-page-4-timekeeping-signaling-diagnostics-and-vibration) | [8.1 Alarm](#81-alarm), [8.2 Stopwatch](#82-stopwatch), [8.3 Timer](#83-timer), [8.4 Flashlight](#84-flashlight), [8.5 SOS signal](#85-sos-signal), [8.6 Morse code](#86-morse-code), [8.7 Test watch](#87-test-watch-hardware-diagnostics), [8.8 Paint](#88-paint), [8.9 Accel. spectrometer](#89-accel-spectrometer) |
 | [9. Page 5: BLE HID, Electronics & Wi-Fi SDR](#9-main-menu-page-5-bluetooth-hid-electronics-and-wi-fi-sdr) | [9.1 Bluetooth keyboard](#91-bluetooth-keyboard-ble-hid-keyboard), [9.2 Bluetooth mouse](#92-bluetooth-mouse-ble-hid-air-mouse), [9.3 Bluetooth presenter](#93-bluetooth-presenter-ble-hid-slide-clicker), [9.4 Color table](#94-color-table-rgb--cmyk-reference), [9.5 Resistor table](#95-resistor-table-iec-60062-decoder), [9.6 Voltage divider](#96-voltage-divider-divider-calculator), [9.7 Note chart](#97-note-chart-musical-frequency-reference), [9.8 PCB trace width](#98-pcb-trace-width-ipc-2221-calculator), [9.9 Wi-Fi SDR](#99-wi-fi-sdr-24-ghz-spectrum-analyzer) |
 | [10. Page 6: RF, SDR, Audio Decoders & Physics](#10-main-menu-page-6-rf-sensing-softap-space-imagery-sdr-decoders-and-physics) | [10.1 Wi-Fi CSI](#101-wi-fi-csi-motion-detector), [10.2 Wi-Fi AP](#102-wi-fi-ap-wireless-access-point), [10.3 NASA EPIC photo](#103-nasa-epic-photo-dscovr-earth-imagery), [10.4 GPS SDR](#104-gps-sdr-gnss-l1-spectrum-analyzer), [10.5 Lora SDR](#105-lora-sdr-sx1262-sub-ghz-spectrum-analyzer), [10.6 DTMF table](#106-dtmf-table-itu-t-q23-tone-reference), [10.7 DTMF decoder](#107-dtmf-decoder-microphone-goertzel-decoder), [10.8 Morze decoder](#108-morze-decoder-microphone-morse-decoder), [10.9 Standard Model](#109-standard-model-elementary-particles-reference) |
-| [11. Page 7: Board & Arcade Games](#11-main-menu-page-7-classic-board-and-arcade-games) | [11.1 Chess](#111-chess), [11.2 Checkers](#112-checkers), [11.3 Pac-Man](#113-pac-man), [11.4 Arkanoid](#114-arkanoid), [11.5 Flappy Bird](#115-flappy-bird), [11.6 Space Invaders](#116-space-invaders) |
-| [12. Troubleshooting](#12-troubleshooting) | Common symptoms and recommended actions |
+| [11. Page 7: Board, Arcade & Fallout Games](#11-main-menu-page-7-classic-board-arcade-and-fallout-76-games) | [11.1 Chess](#111-chess), [11.2 Checkers](#112-checkers), [11.3 Pac-Man](#113-pac-man), [11.4 Arkanoid](#114-arkanoid), [11.5 Flappy Bird](#115-flappy-bird), [11.6 Space Invaders](#116-space-invaders), [11.7 Tetris](#117-tetris), [11.8 Wastelad](#118-wastelad), [11.9 Atomic Command](#119-atomic-command) |
+| [12. Page 8: Holotape Games, Maps & TV Out](#12-main-menu-page-8-fallout-76-holotape-games-openstreetmap-and-tv-out) | [12.1 Zeta Invaders](#121-zeta-invaders), [12.2 Grognak & the Ruby Ruins](#122-grognak--the-ruby-ruins), [12.3 Automatron](#123-automatron), [12.4 Nuka Tapper](#124-nuka-tapper), [12.5 OpenStreetMap](#125-openstreetmap), [12.6 TV Out](#126-tv-out-composite-video-pal--ntsc--secam) |
+| [13. Troubleshooting](#13-troubleshooting) | Common symptoms and recommended actions |
 
 ---
 
 ## 1. Overview and Purpose
 
-**VRXFILE-FW-TWatch-S3** is a standalone alternative firmware for the **LILYGO T-Watch S3 Plus** smartwatch, structured as a fully modular Arduino sketch (`VRXFILE-FW-TWatch-S3.ino`, **all 60 pure-ASCII `app_*.h` application headers**, and `boot_splash_manul.h` — **62 files total**) and created with **Google AI Studio (Neon 4)**. It turns the watch into a multifunction engineering, RF diagnostic, audio-decoding, wireless peripheral, classic gaming, and everyday utility device featuring flicker-free 16-bit 240×240 offscreen sprite rendering (automatically offloaded to PSRAM when available to keep internal DRAM free for Wi-Fi, HTTPS, and BLE HID), true ESP32-S3 Light Sleep with stationary-safe sleep-mode step counting, **11 interface languages**, and **10 visual color styles**.
+**VRXFILE-FW-TWatch-S3** is a standalone alternative firmware for the **LILYGO T-Watch S3 Plus** smartwatch, structured as a fully modular Arduino sketch (`VRXFILE-FW-TWatch-S3.ino`, **all 69 pure-ASCII `app_*.h` application headers**, and `boot_splash_manul.h` — **71 files total**) and created with **Google AI Studio (Neon 4)**. It turns the watch into a multifunction engineering, RF diagnostic, mapping, composite video output, audio-decoding, wireless peripheral, classic & Fallout 76 gaming, and everyday utility device featuring flicker-free 16-bit 240×240 offscreen sprite rendering (automatically offloaded to PSRAM when available), selectable **Icons** or Fallout **Pip-Boy** menu layouts with **smooth horizontal swipe** page transitions, an upgraded status bar (Wi-Fi, **USB/TV** mode icon, time, **ESP32 temperature**, and battery icon with **% inside**), true ESP32-S3 Light Sleep with stationary-safe sleep-mode step counting, **11 interface languages**, **16 visual color styles**, and **8 selectable clock faces**.
 
-Its **60 built-in applications** across **7 main menu pages** span eight domains:
+Its **69 built-in applications** across **8 main menu pages** span nine domains:
 
-* **Timekeeping and scheduling:** RTC clock with GPS/NTP sync, 5-system multi-calendar (Gregorian, Julian, Islamic, Persian, Hebrew), 2 alarms, stopwatch, countdown timer.
-* **Satellite navigation, space imagery, and orbital tracking:** 5-page GNSS monitor with UBX binary diagnostics (`UBX-MON-VER`, `UBX-MON-RF`, `UBX-NAV-STATUS`), 3D Earth with live satellite orbits, and NASA DSCOVR EPIC satellite Earth photos.
+* **Timekeeping and scheduling:** 8-face watch display (7-Seg, Analog, Matrix, Metro 2033, GTA Miami, Fallout Pip-Boy, Umbrella Corp., New Year) with RTC editor & GPS/NTP sync in Settings, 5-system multi-calendar, 2 alarms, stopwatch, countdown timer.
+* **Satellite navigation, maps, space imagery, and orbital tracking:** 5-page GNSS monitor with UBX binary diagnostics, live **OpenStreetMap** tile viewer in PSRAM, 3D Earth with live satellite orbits, and NASA DSCOVR EPIC satellite Earth photos.
 * **Networking, SoftAP, and RF / SDR diagnostics:** Wi-Fi station manager, SoftAP hotspot, channel analyzer, deauthentication detector, 2.4 GHz Wi-Fi SDR, Wi-Fi CSI motion detector, GPS L1 SDR (`UBX-MON-SPAN`), LoRa Sub-GHz SDR (`SX1262`), LAN ARP host scanner, asynchronous BLE 5.0 scanner, and IR remote control.
+* **Hardware diagnostics and video output:** 8-mode **Test watch** hardware test suite (display, touch, vibro, speaker, PDM mic, BMA423, GPS, RTC) and live **TV Out** composite video CVBS mirroring (**PAL / NTSC / SECAM**) over GPIO19/GPIO20.
 * **Wireless Bluetooth HID peripherals:** 104-key keyboard, accelerometer air mouse, slide presenter.
 * **Sensing, spectral analysis, and acoustic decoding:** triple temperature monitor, 3-axis accelerometer, bubble inclinometer, stationary-safe ASIC/FIFO pedometer, acoustic and vibration FFT spectrometers, waveform generator, ITU-T Q.23 **DTMF table**, real-time microphone **DTMF decoder**, and bilingual (`EN/RU`) microphone **Morze decoder**.
-* **Offline scientific references and electronics calculators:** ASCII/CP1251, Periodic table, **Standard Model** of elementary particles, food E-additives, RGB/CMYK color table, IEC 60062 resistor decoder, voltage divider calculator, musical note chart, IPC-2221 PCB trace width calculator.
+* **Offline scientific references and electronics calculators:** scientific calculator with arbitrary-base `log_y` and base converter, ASCII/CP1251, Periodic table, **Standard Model** of elementary particles, food E-additives, RGB/CMYK color table, IEC 60062 resistor decoder, voltage divider calculator, musical note chart, IPC-2221 PCB trace width calculator.
 * **Weather and space weather:** PSRAM-buffered WeatherAPI forecasts & astronomy, PSRAM-buffered NOAA SWPC solar & geomagnetic activity.
-* **Emergency tools and classic games:** flashlight, SOS beacon, expanded Morse code table, Paint, **Tetris**, **Chess**, **Checkers**, **Pac-Man**, **Arkanoid**, **Flappy Bird**, and **Space Invaders**.
+* **Emergency tools, classic games, and Fallout 76 holotapes:** flashlight, SOS beacon, expanded Morse code table, Paint, **Chess** & **Checkers** (with game sounds), **Pac-Man**, **Arkanoid**, **Flappy Bird**, **Space Invaders**, **Tetris**, **Wastelad**, **Atomic Command**, **Zeta Invaders**, **Grognak & the Ruby Ruins**, **Automatron**, and **Nuka Tapper**.
 
 ---
 
@@ -53,13 +55,13 @@ Its **60 built-in applications** across **7 main menu pages** span eight domains
 
 Compile and flash the firmware using the **Arduino IDE** with the ESP32 board support package installed. The codebase supports both ESP32 Arduino Core 3.x (ESP-IDF v5) and Core 2.x, automatically selecting the appropriate I2S and BLE APIs at compile time.
 
-### Sketch Folder Layout (62 Files)
+### Sketch Folder Layout (71 Files)
 
-Place the main `.ino` file and all 61 header files inside the same Arduino sketch directory (`VRXFILE-FW-TWatch-S3/`):
+Place the main `.ino` file and all 70 header files inside the same Arduino sketch directory (`VRXFILE-FW-TWatch-S3/`):
 
 | File | Module Scope |
 | --- | --- |
-| `VRXFILE-FW-TWatch-S3.ino` | Core hardware setup, AXP2101 PMU & Light Sleep, display/touch/I2S/radio drivers, 7-page menu, and modular app dispatchers |
+| `VRXFILE-FW-TWatch-S3.ino` | Core hardware setup, AXP2101 PMU & Light Sleep, display/touch/I2S/radio drivers, status bar (Wi-Fi, USB/TV, time, ESP32 temp, battery % inside), 16 UI style LUTs, 8-page menu (Icons & Pip-Boy designs, smooth horizontal swipe), and modular app dispatchers |
 | `boot_splash_manul.h` | Embedded 240×240 baseline JPEG Manul boot splash (`BOOT_SPLASH_MANUL_JPG`, 15,325 bytes in `PROGMEM`) |
 | `app_about_firmware.h` | Firmware version, target hardware, and author credits screen |
 | `app_accel_sensor.h` | 5 Hz 3-axis (`X/Y/Z`) BMA423 acceleration chart |
@@ -67,15 +69,17 @@ Place the main `.ino` file and all 61 header files inside the same Arduino sketc
 | `app_alarm.h` | Dual independent alarms with Snooze and wake-on-alert modal |
 | `app_arkanoid.h` | Classic Arkanoid brick-breaker (5×9 bricks, angle paddle physics, 3 lives, multi-level progression) |
 | `app_ascii_table.h` | 256-code ASCII + Windows-1251 Cyrillic table |
+| `app_atomic_command.h` | Fallout 76 Pip-Boy missile defense arcade (defend 4 landmarks from ICBMs, MIRVs, and bombers) |
+| `app_automatron.h` | Fallout 4/76 Pip-Boy Robotron-style arena survival shooter (Protectrons, Eyebots, Assaultrons) |
 | `app_bt_keyboard.h` | Full 104-key BLE HID keyboard (`T-Watch S3 KB`) across 8 pages with sticky modifiers & host LEDs |
 | `app_bt_mouse.h` | BLE HID tilt air mouse (`T-Watch S3 Mouse`, 40 Hz BMA423) with interactive scroll wheel & buttons |
 | `app_bt_presenter.h` | Single-screen BLE HID presentation clicker (`T-Watch S3 Pres`, 9 slide controls) |
 | `app_bt_scan.h` | Asynchronous 3 s BLE 5.0 scanner with Wi-Fi coexistence and detail cards |
-| `app_calc.h` | Scientific calculator (`F`–`F4`) and signed BIN/OCT/DEC/HEX base converter (`F5`) |
+| `app_calc.h` | Scientific calculator (`F`–`F4`, incl. arbitrary-base `log_y`) and signed BIN/OCT/DEC/HEX base converter (`F5`) |
 | `app_calendar.h` | Multi-calendar engine (Gregorian, Julian, Islamic, Persian, Hebrew via JDN) |
-| `app_checkers.h` | 8×8 Checkers (Draughts) with mandatory jumps, multi-jump chains, kings, and AI / 2P modes |
-| `app_chess.h` | Full-rules 8×8 Chess (check/checkmate/stalemate, castling, en passant, promotion, AI / 2P) |
-| `app_clock.h` | PCF8563 RTC display/editor with GPS and NTP synchronization |
+| `app_checkers.h` | 8×8 Checkers (Draughts) with mandatory jumps, multi-jump chains, kings, AI / 2P modes, and sound effects |
+| `app_chess.h` | Full-rules 8×8 Chess (check/checkmate/stalemate, castling, en passant, promotion, AI / 2P, and sound effects) |
+| `app_clock.h` | 8 selectable watch faces (`7-Seg`, `Analog`, `Matrix`, `Metro 2033`, `GTA Miami`, `Fallout Pip-Boy`, `Umbrella Corp.`, `New Year`) |
 | `app_color_table.h` | 32-color RGB / CMYK / HEX / RGB565 reference table with detail modal |
 | `app_dtmf_decoder.h` | Real-time PDM microphone 8-frequency Goertzel DTMF decoder |
 | `app_dtmf_table.h` | ITU-T Q.23 16-code DTMF frequency table with dual-tone speaker synthesis |
@@ -85,6 +89,7 @@ Place the main `.ino` file and all 61 header files inside the same Arduino sketc
 | `app_food_additives.h` | 100-entry offline food E-additives reference (`E100–E967`) |
 | `app_gps.h` | 5-page MIA-M10Q GNSS monitor and binary UBX parser (`MON-VER`, `MON-RF`, `NAV-STATUS`, `MON-SPAN` dispatch) |
 | `app_gps_sdr.h` | GNSS L1 spectrum analyzer & waterfall driven by `UBX-MON-SPAN` (`0x0A 0x31`) |
+| `app_grognak.h` | Fallout 76 Pip-Boy *Grognak & the Ruby Ruins* fantasy dungeon RPG (13×7 map, turn-based combat) |
 | `app_hosts_scan.h` | Non-blocking `/24` LAN ARP scanner with NetBIOS, OUI vendor, RTT, and TCP probes |
 | `app_inclinometer.h` | 20 Hz dual-axis digital bubble level |
 | `app_ir.h` | IR12-21C remote transmitter (LEDC 33/36/38 kHz, NEC / RC-5 / RC-6) |
@@ -93,12 +98,14 @@ Place the main `.ino` file and all 61 header files inside the same Arduino sketc
 | `app_morse_decoder.h` | Real-time PDM microphone adaptive Morse decoder with `EN/RU` toggle |
 | `app_nasa_epic.h` | NASA DSCOVR EPIC API downloader and PSRAM JPEG/image viewer |
 | `app_note_chart.h` | Equal-temperament (`A4 = 440 Hz`) musical note chart (`C0–B8`) with MAX98357A tone preview |
+| `app_nuka_tapper.h` | Fallout 76 Pip-Boy *Nuka Tapper* 4-lane bartender arcade |
+| `app_openstreetmap.h` | Live OpenStreetMap raster tile viewer (`tile.openstreetmap.org`, custom `User-Agent`, 16-slot PSRAM LRU cache, pan/zoom/refresh) |
 | `app_pacman.h` | 15×15 Pac-Man maze with pellets, power pellets, 4 colored ghosts, warp tunnel, and 3 lives |
 | `app_paint.h` | 120×86 canvas editor with 4 brush styles and Flash save/load |
 | `app_pcb_trace.h` | IPC-2221 copper trace width calculator (`EXT`/`INT`, `mm`/`mil`, 10 cm resistance & voltage drop) |
 | `app_periodic_table.h` | 4-page 118-element Periodic Table with detail cards |
 | `app_resistor_table.h` | Interactive IEC 60062 12-color reference and 4-band / 5-band resistor decoder |
-| `app_settings.h` | 12-item system settings screens, power gating, language/style selectors, and NVS Flash persistence |
+| `app_settings.h` | 17-item system settings (incl. Clock editor/sync, Start app, Sound, Touch swipe, Menu design), power gating, and NVS persistence |
 | `app_sos_signal.h` | Continuous ITU SOS beacon (2400 Hz tone, strobe, vibration) |
 | `app_sound_generator.h` | 20 Hz–12 kHz 6-waveform MAX98357A I2S synthesizer |
 | `app_sound_spectrometer.h` | 16 kHz PDM mic 256-pt FFT acoustic spectrometer and waterfall |
@@ -109,9 +116,12 @@ Place the main `.ino` file and all 61 header files inside the same Arduino sketc
 | `app_sun_activity.h` | NOAA SWPC space weather client using PSRAM buffers (`MALLOC_CAP_SPIRAM`) |
 | `app_system_info.h` | 23-row system/AXP2101 telemetry viewer (+ 6 live GNSS UBX rows when GPS is ON) |
 | `app_temp_sensor.h` | Triple onboard temperature monitor (ESP32, BMA423, AXP2101) |
+| `app_test_watch.h` | 8-mode interactive hardware diagnostics suite (Display, Touch, Vibro, Speaker, Mic, BMA423, GPS, RTC) |
 | `app_tetris.h` | 10×20 Tetris game with wall-kick rotation, ghost piece, and 15 levels |
 | `app_timer.h` | Countdown timer (`23:59:59`) with wake-on-finish alert modal |
+| `app_tv_out.h` | Composite video CVBS mirroring (**PAL / NTSC / SECAM**) on GPIO19/20, 14.4 KB PSRAM buffer, pin swap, RAM-only mode, auto USB Serial restore on charge, Micro USB (2,3,5) + ESD + RCA schematic |
 | `app_voltage_divider.h` | Interactive resistive voltage divider calculator (`Vin`/`R1`/`R2`, schematic, `Vout`, `I`, `P`) |
+| `app_wastelad.h` | Fallout 76 Pip-Boy *Wastelad* RPG minigame (13×7 overworld map, turn-based combat, XP/level-up) |
 | `app_weather.h` | WeatherAPI client using a 32 KB streaming PSRAM buffer (`MALLOC_CAP_SPIRAM`) |
 | `app_wifi_analyzer.h` | 2.4 GHz Wi-Fi channel occupancy monitor (Ch 1–11) |
 | `app_wifi_ap.h` | Wi-Fi SoftAP hotspot controller, Flash credential storage, and active-client sleep guard |
@@ -121,16 +131,17 @@ Place the main `.ino` file and all 61 header files inside the same Arduino sketc
 | `app_wifi_jam.h` | Promiscuous-mode Deauth/Disassoc frame detector (Ch 1–11) |
 | `app_wifi_list.h` | Saved Wi-Fi network list manager (up to 64 entries) |
 | `app_wifi_sdr.h` | 2.4 GHz promiscuous Wi-Fi SDR spectrum analyzer & 48-row waterfall (Ch 1–13, `SCAN`/`LOCK`) |
+| `app_zeta_invaders.h` | Fallout 76 Pip-Boy *Zeta Invaders* retro alien shooter (4×7 Zetans, UFO, bunkers, waves) |
 
 ### Required & Optional Libraries
 
 Before compiling, install the following libraries via the Arduino IDE *Library Manager*:
 
-1. **LovyanGFX** (by `lovyan03`) — *required* — ST7789V SPI display driver, PWM backlight control, offscreen sprite rendering, and JPEG decoding (boot splash and NASA EPIC imagery).
+1. **LovyanGFX** (by `lovyan03`) — *required* — ST7789V SPI display driver, PWM backlight control, offscreen sprite rendering, and JPEG/PNG decoding (boot splash, NASA EPIC, and OpenStreetMap tiles).
 2. **TinyGPSPlus** (by `Mikal Hart`) — *required* — NMEA 0183 sentence parsing for the MIA-M10Q GNSS receiver.
 3. **SensorLib** (by `Lewis He`) — *optional* — automatically detected via `__has_include("SensorBMA423.hpp")`. Enables the Bosch BMA423 hardware ASIC pedometer microcode during both active use and Light Sleep. Without it, the firmware seamlessly falls back to raw I2C plus the stationary-safe BMA423 25 Hz hardware FIFO during Light Sleep.
 
-All other required headers (`Wire`, `SPI`, `WiFi`, `WiFiUdp`, `WiFiClientSecure`, `HTTPClient`, `Preferences`, `BLEDevice`, `BLEServer`, `BLEHIDDevice`, `esp_sleep.h`, `driver/ledc.h`, `driver/i2s*`) are bundled with the ESP32 core.
+All other required headers (`Wire`, `SPI`, `WiFi`, `WiFiUdp`, `WiFiClientSecure`, `HTTPClient`, `Preferences`, `BLEDevice`, `BLEServer`, `BLEHIDDevice`, `esp_sleep.h`, `esp_heap_caps.h`, `driver/ledc.h`, `driver/i2s*`, `driver/gpio.h`) are bundled with the ESP32 core.
 
 ### WeatherAPI Key Configuration
 
@@ -142,11 +153,11 @@ For the **Weather** application to work properly, generate your own API key on W
 
 ### Startup Sequence
 
-On power-up or reboot, the firmware loads saved settings from Flash, applies the saved **CPU frequency** (`80 / 160 / 240 MHz`, default `80 MHz`), initializes the AXP2101 PMU rails and charge current, brings up the ST7789V display (offloading the 115 KB framebuffer to PSRAM when present), and shows the embedded 240×240 JPEG boot splash screen (Manul, stored in `boot_splash_manul.h`) for **1 second** while buzzing the DRV2605L haptic motor for **250 ms**. Simultaneously, it initializes the BMA423 accelerometer and step counter, IR LEDC transmitter, FT6236/FT6336U touch controller, MIA-M10Q GPS UART (38400 baud, NMEA + UBX), temperature sensors (ESP32, BMA423, AXP2101), and Wi-Fi stack (if enabled) before opening Page 1 of the main menu.
+On power-up or reboot, the firmware loads saved settings from Flash, applies the saved **CPU frequency** (`80 / 160 / 240 MHz`, default `80 MHz`), initializes the AXP2101 PMU rails and charge current, brings up the ST7789V display (offloading the 115 KB framebuffer to PSRAM when present), and shows the embedded 240×240 JPEG boot splash screen (Manul, stored in `boot_splash_manul.h`) for **1 second** while buzzing the DRV2605L haptic motor for **250 ms**. Simultaneously, it initializes the BMA423 accelerometer and step counter, IR LEDC transmitter, FT6236/FT6336U touch controller, MIA-M10Q GPS UART (38400 baud, NMEA + UBX), temperature sensors (ESP32, BMA423, AXP2101), and Wi-Fi stack (if enabled), then automatically launches the screen configured in *Settings → Start application* (default: Main Menu Page 1). `GPIO19`/`GPIO20` always initialize in **USB Serial** mode on reboot.
 
 ### First-Use Notes
 
-Online and Wi-Fi features (*Wi-Fi connect/list/analyzer/info/jam/SDR/CSI/AP*, *Hosts scan*, *Weather*, *NASA EPIC photo*, *Sun activity*, NTP clock sync) require Wi-Fi enabled in *Settings → Wi-Fi* (otherwise their icons and the *Wi-Fi autoconnect* switch are automatically deactivated). For **GPS** and **GPS SDR**, enable `GPS power (BLDO1)` under *Settings → Power settings*. For **Lora SDR**, enable `LoRa power (ALDO4)` under *Settings → Power settings* and choose your region under *Settings → Lora frequency*.
+Online and Wi-Fi features (*Wi-Fi connect/list/analyzer/info/jam/SDR/CSI/AP*, *Hosts scan*, *Weather*, *NASA EPIC photo*, *Sun activity*, *OpenStreetMap*, NTP clock sync) require Wi-Fi enabled in *Settings → Wi-Fi* (otherwise their icons and the *Wi-Fi autoconnect* switch are automatically deactivated). For **GPS** and **GPS SDR**, enable `GPS power (BLDO1)` under *Settings → Power settings*. For **Lora SDR**, enable `LoRa power (ALDO4)` under *Settings → Power settings* and choose your region under *Settings → Lora frequency*.
 
 ---
 
@@ -168,6 +179,7 @@ All pin definitions and bus parameters follow the LILYGO T-Watch S3 Plus schemat
 | **IR12-21C** IR Emitter | LEDC (Timer 1, Ch. 2) | TX: 2 (via Q15) | 33 / 36 / 38 kHz carrier, NEC / RC-5 / RC-6 |
 | **SPM1423HM4H-B** Mic | I2S0 (PDM RX) | CLK: 44, DATA: 47 | 16 kHz, 16-bit mono (acoustic FFT spectrometer) |
 | **MAX98357A** Speaker | I2S1 (STD TX) | BCK: 48, WS: 15, DOUT: 46 | 22050 Hz, 16-bit stereo (FreeRTOS tasks on Core 0) |
+| **USB D- / D+ (TV Out CVBS)** | USB Serial / GPIO | D- (Pin 2): 19, D+ (Pin 3): 20, GND (Pin 5) | USB Serial by default; RAM-only 2-bit CVBS DAC (`1 kΩ` Sync + `470 Ω` Luma + ESD TVS → RCA) |
 
 ---
 
@@ -175,14 +187,21 @@ All pin definitions and bus parameters follow the LILYGO T-Watch S3 Plus schemat
 
 ### 4.1 Top Status Bar and Main Menu
 
-A persistent 28-pixel status bar occupies the top of the screen. Left of the clock sits the Wi-Fi icon (green when connected, gray with a red slash when disconnected). The center shows current time (`HH:MM`) and battery percentage. On the right is the battery icon: green fill above 20%, red fill at or below 20%; during charging, the frame turns yellow and a lightning bolt overlays the icon.
+A persistent 28-pixel status bar occupies the top of the screen, arranged left-to-right between the corner navigation buttons:
 
-The main menu spans **7 pages** of rounded hexagonal tiles in a 3×3 grid (**60 active apps**: Pages 1–6 are completely full with 9 apps each, and Page 7 hosts 6 classic board and arcade games). Arrows in the top-left and top-right corners cycle menu pages. Inside any app, the top-left red **X** returns to the main menu, while the top-right hosts a context-sensitive action button (page/mode switcher, settings, calendar system, reset, zeroing, or rescan). All UI chrome, labels, and accents dynamically adapt to the selected **Interface language** (11 languages) and **Interface style** (10 themes).
+1. **Wi-Fi status icon:** green when connected, gray with a red slash when disconnected.
+2. **USB Serial / TV Out mode badge:** compact cyan USB plug icon (**`USB`**) when `GPIO19`/`GPIO20` operate in standard USB Serial mode, switching to a green CRT TV icon with V-antennas (**`TV`**) whenever **TV Out** CVBS mirroring is active.
+3. **Current RTC time:** `HH:MM` centered in crisp high-contrast font.
+4. **ESP32 internal die temperature:** live readout in `°C`, color-coded cyan (`< 48 °C`), amber (`48–64 °C`), or red (`≥ 65 °C`).
+5. **Battery icon with charge percentage inside:** the numeric charge level (`0%–100%`) is rendered directly centered inside the battery gauge (green fill above 20%, red fill at or below 20%); during charging, the frame turns yellow and a compact yellow lightning bolt appears on the left edge of the battery icon.
 
-**Hardware Power-Gated Icons:** Main menu tiles that depend on optional radio rails automatically render dimmed and ignore launches when their radio is disabled in *Settings*:
+The main menu spans **8 pages** (**69 active apps**: Pages 1–7 are completely full with 9 apps each, and Page 8 hosts 6 apps). Through *Settings → Menu design*, you can switch between the classic 3×3 hexagonal **Icons** grid and the Fallout **Pip-Boy** phosphor-green tabbed list UI (with enlarged readable fonts and dedicated up/down page-scroll buttons). Navigating between pages performs a **smooth horizontal sliding animation** (`220 ms` cubic ease-out, clipped strictly below the steady top status bar) in both **Icons** and **Pip-Boy** modes — whether tapping the top-left/top-right `<`/`>` arrows, tapping Pip-Boy category tabs, or dragging horizontally with a finger when *Settings → Touch swipe* is enabled (live finger-tracking drag with smooth finish or snap-back on release). Inside any app, the top-left red **X** returns to the main menu, while the top-right hosts a context-sensitive action button. All UI chrome, labels, and accents dynamically adapt to the selected **Interface language** (11 languages) and **Interface style** (**16 themes**).
+
+**Hardware Power- & Charge-Gated Icons:** Main menu tiles automatically render dimmed and ignore launches when required hardware rails are disabled or blocked by charging safety:
 * Disabling **GPS power (`BLDO1`)** deactivates **GPS** and **GPS SDR**.
 * Disabling **LoRa power (`ALDO4`)** deactivates **Lora SDR**.
-* Disabling **Wi-Fi** deactivates all 12 Wi-Fi-dependent apps (**Wi-Fi connect**, **Wi-Fi list**, **Wi-Fi analyzer**, **Wi-Fi info**, **Wi-Fi jam detect**, **Hosts scan**, **Wi-Fi SDR**, **Wi-Fi CSI**, **Wi-Fi AP**, **Weather**, **Sun activity**, **NASA EPIC photo**) and also deactivates the **Wi-Fi autoconnect** toggle inside *Settings → Wi-Fi*.
+* Disabling **Wi-Fi** deactivates all 13 Wi-Fi-dependent apps (**Wi-Fi connect**, **Wi-Fi list**, **Wi-Fi analyzer**, **Wi-Fi info**, **Wi-Fi jam detect**, **Hosts scan**, **Wi-Fi SDR**, **Wi-Fi CSI**, **Wi-Fi AP**, **Weather**, **Sun activity**, **NASA EPIC photo**, **OpenStreetMap**) and also deactivates the **Wi-Fi autoconnect** toggle inside *Settings → Wi-Fi*.
+* Connecting a USB charger (**Battery Charging**) automatically forces `GPIO19`/`GPIO20` back to **USB Serial** mode (stopping **TV Out** if active) and deactivates the **TV Out** icon in the main menu until charging ends.
 
 ### 4.2 Backlight, Light Sleep, and Wake Conditions
 
@@ -206,7 +225,7 @@ Data persists in ESP32 NVS Flash via *Preferences* across three namespaces:
 
 | Flash Namespace | Stored Data and Write Behavior |
 | --- | --- |
-| `watch_cfg` | All 12 system settings (Wi-Fi power & auto-connect, display brightness, screen timeout, touch vibration, touch sensitivity & wake tap count, AXP2101 charge current, GPS/LoRa rails, wake conditions, UI language, UI style, LoRa frequency, CPU frequency), step count (auto-saved every 10 min and on reset), Weather & NASA EPIC location/layer preferences, Wi-Fi AP SSID/password/channel, both alarm schedules, and timer ringtone. |
+| `watch_cfg` | All 17 system settings (Wi-Fi power & auto-connect, display brightness, screen timeout, touch vibration, touch sensitivity & wake tap count, AXP2101 charge current, GPS/LoRa rails, wake conditions, UI language, UI style, LoRa frequency, CPU frequency, Clock UTC/RTC sync, Start application, Sound enable/volume, Touch swipe, Menu design), selected Clock watch face (`clk_face`), step count (auto-saved every 10 min and on reset), Weather / NASA EPIC / OpenStreetMap preferences, Wi-Fi AP SSID/password/channel, both alarm schedules, and timer ringtone. *(Note: **TV Out** settings are strictly RAM-only and never written to Flash.)* |
 | `wifi_creds` | Up to 64 saved Wi-Fi SSID/password pairs in LIFO order (most recently joined network first). |
 | `paint_img` | Saved Paint canvas (120×86 pixels, 4 bpp, 5160 bytes in two chunks) plus foreground/background color, stroke size, and brush type. |
 
@@ -231,14 +250,25 @@ The top-right calendar badge cycles through **5 calendar systems**:
 Up to 12 significant digits, signed infinities (`∞`, `−∞`), and complex number output. The top-right badge cycles through **5 pages** (`F → F2 → F3 → F4 → F5`):
 
 * **Page 1 (`F`):** Digits `0–9`, decimal point, `C`, `+/-`, `%`, `+`, `−`, `×`, `÷`, `=`.
-* **Page 2 (`F2`):** Factorial `n!` (exact up to `170!`, log-gamma scientific notation up to `10,000,000!`), `√x`, `ln`, `lg`, `e^x`, `2^x`, `10^x`, `1/x`, `x²`, `x³`, `x^y`, `ʸ√x`, constants `π` and `e`, `|x|`, and hardware random `rnd ∈ [0, 1)`.
+* **Page 2 (`F2`):** Factorial `n!` (exact up to `170!`, log-gamma scientific notation up to `10,000,000!`), `√x`, `ln`, `lg`, `e^x`, `2^x`, `10^x`, `1/x`, `x²`, arbitrary-base logarithm **`log_y`** (`log_y(x)`), `x^y`, `ʸ√x`, constants `π` and `e`, `|x|`, and hardware random `rnd ∈ [0, 1)`.
 * **Page 3 (`F3`):** Trigonometric and hyperbolic functions (radians): `sin`, `cos`, `tan`, `cot`, `asin`, `acos`, `atan`, `acot`, `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch`.
 * **Page 4 (`F4`):** Inverse hyperbolic functions: `asinh`, `acosh`, `atanh`, `acoth`, `asech`, `acsch`.
 * **Page 5 (`F5`, Number Base Converter):** Converts signed integers and fractions across **BIN (2)**, **OCT (8)**, **DEC (10)**, and **HEX (16)** while preserving exact value across base switches. Keypad provides `0–9`, `A–F`, radix point `.`, `+/-`, `DEL`, and `CLR`; digits invalid for the active base are automatically disabled. Automatically syncs from/to the decimal Calc display when entering or leaving `F5`.
 
-### 5.3 Clock (Real-Time Clock)
+### 5.3 Clock (Real-Time Clock — 8 Watch Faces)
 
-Displays `HH:MM:SS`, timezone offset (`UTC-12..UTC+14`, default `UTC+3`), `DD.MM.YYYY`, and weekday. Tap the top-right gear to edit (tap again to write to PCF8563). Select any field by tapping it (orange underline) and adjust with the bottom arrows. Between the arrows sit one-tap **GPS** (requires valid fix) and **NTP** (requires Wi-Fi; `pool.ntp.org` / `time.nist.gov`) sync buttons.
+Displays live PCF8563 time and date across **8 selectable watch faces** (`app_clock.h`), cycled via the top-right badge (`1/8`–`8/8`) and automatically persisted to Flash NVS (`clk_face`):
+
+1. **7-Segment Digital (`1/8`):** High-contrast LED/LCD `HH:MM:SS`, timezone offset (`UTC-12..UTC+14`), date, and weekday.
+2. **Classic Analog (`2/8`):** 60-tick analog dial with 12 hour markers, hour/minute/second hands, and date window.
+3. **Matrix Digital Rain (`3/8`):** Animated falling green glyph columns behind a glowing digital time HUD.
+4. **Metro 2033 Nixie (`4/8`):** Armored steel bezel with four bolts, glowing orange Nixie tubes (`HH:MM` + mini `SS`), blue stealth visibility LED, 10-segment gas-mask filter bar, and Geiger counter readout.
+5. **GTA Vice City / Miami 86 (`5/8`):** Synthwave sliced sunset, palm-tree silhouettes, neon grid horizon, retro Miami typography, and wanted stars.
+6. **Fallout Pip-Boy 3000 Mk IV (`6/8`):** Phosphor-green CRT watch face with Vault-Boy silhouette, scanlines, and HP/AP status bars.
+7. **Umbrella Corporation (`7/8`):** 8-segment red-and-white emblem with Bio-Level 4 laboratory terminal time readout.
+8. **New Year (`8/8`):** Festive winter night scene with a twinkling multi-color hanging garland, two decorated spruce trees topped with golden stars, animated falling snowflakes, a geometric snowflake emblem and golden year readout, a snow-capped midnight `HH:MM:SS` time card framed in gold and crimson, and a crimson `* HAPPY NEW YEAR! *` footer showing date, weekday, and UTC offset.
+
+*(Manual RTC time/date editing, UTC timezone selection, and one-tap **GPS** / **NTP** clock synchronization live under **Settings → Clock**.)*
 
 ### 5.4 GPS (MIA-M10Q GNSS Receiver)
 
@@ -268,11 +298,11 @@ Interactive 3D globe (72×64 continent bitmap, sunlight, twilight, atmospheric g
 
 ### 5.9 Settings
 
-Scrollable list of **12 system items** (`app_settings.h`; tap **OK** to save to Flash, **Cancel** to discard):
+Scrollable list of **17 system items** (`app_settings.h`; tap **OK** to save to Flash, **Cancel** to discard):
 
 | # | Setting | Range / Options (Default) | Description |
 | --- | --- | --- | --- |
-| 1 | **Wi-Fi** | `ON / OFF` (`ON`); Autoconnect `ON / OFF` (`ON`) | Master Wi-Fi power switch and 60 s background auto-reconnect toggle. When Wi-Fi is OFF, *Wi-Fi autoconnect* and all 12 Wi-Fi-dependent app icons are automatically deactivated. |
+| 1 | **Wi-Fi** | `ON / OFF` (`ON`); Autoconnect `ON / OFF` (`ON`) | Master Wi-Fi power switch and 60 s background auto-reconnect toggle. When Wi-Fi is OFF, *Wi-Fi autoconnect* and all 13 Wi-Fi-dependent app icons are automatically deactivated. |
 | 2 | **Display light intensity** | `5%–100%` (`94%`) | Active screen brightness with live slider preview. |
 | 3 | **Display light time** | `0..180 s` (`30 s`) | Inactivity timeout before Light Sleep (`0 s` = `NEVER OFF`). Confirming any non-zero value with **OK** resets the wrap-safe idle timer cleanly and keeps the display awake for the full selected timeout. |
 | 4 | **Touch vibration** | `ON / OFF` (`ON`) | Short 35 ms haptic feedback on screen taps. |
@@ -281,9 +311,14 @@ Scrollable list of **12 system items** (`app_settings.h`; tap **OK** to save to 
 | 7 | **Power settings** | `GPS power`, `LoRa power` | Independent 3.3 V rail toggles for GPS (`BLDO1`, gates **GPS** & **GPS SDR**) and LoRa (`ALDO4`, gates **Lora SDR**). |
 | 8 | **Wake condition** | `Touch`, `BMA423`, `IO0 Button` | Independent checkboxes selecting which hardware sources wake from Light Sleep. |
 | 9 | **Interface language** | **11 languages** (`English`) | English, Russian, Simplified Chinese, Arabic, Persian (Farsi), Hebrew, French, German, Italian, Spanish, Polish. |
-| 10 | **Interface style** | **10 themes** (`Color`) | Color, Red, Green, Blue, White, Yellow, Pink, Cyan, Orange, White Inverted. |
+| 10 | **Interface style** | **16 themes** (`Color`) | 10 classic palettes (Color, Red, Green, Blue, White, Yellow, Pink, Cyan, Orange, White Inverted) plus **6 thematic multi-stop color styles** with 3-stripe preview swatches: **Matrix**, **Metro 2033**, **GTA (Miami)**, **Fallout (Pip-Boy)**, **Umbrella Corporation**, and **New Year theme**. |
 | 11 | **Lora frequency** | `433 / 868 / 915 / 920 MHz` (`868 MHz`) | Regional SX1262 LoRa frequency band used by **Lora SDR** and saved to Flash. |
 | 12 | **CPU frequency** | `80 / 160 / 240 MHz` (`80 MHz`) | ESP32-S3 CPU clock applied live via `setCpuFrequencyMhz()` and saved to Flash. |
+| 13 | **Clock** | Date/time, `UTC-12..+14`, **GPS** / **NTP** | Full PCF8563 RTC field editor with orange underline selector and one-tap **GPS** (valid fix) or **NTP** (`pool.ntp.org` / `time.nist.gov`) sync. |
+| 14 | **Start application** | **70 screens** (`Main menu`) | Scrollable picker selecting which screen launches automatically in `setup()` after the 1-second boot splash (`Main menu` or any of the 69 apps; saved in NVS `"start_app"`). |
+| 15 | **Sound** | `ON / OFF` (`ON`); `0%–100%` | Global audio enable switch and speaker volume slider for UI and game sound effects on MAX98357A (`snd_en`, `snd_vol`). |
+| 16 | **Touch swipe** | `ON / OFF` (`OFF`) | Enables or disables smooth live-drag horizontal finger-swipe page flipping in the main menu (Icons & Pip-Boy designs; `OK` saves to NVS `"touch_swipe"`, `Cancel` discards). |
+| 17 | **Menu design** | `Icons` / `Pip-Boy` (`Icons`) | Switches main menu between standard 3×3 hexagonal icons and Fallout **Pip-Boy** phosphor-green tabbed list mode with enlarged font, scroll buttons, and smooth page transitions (`OK` saves to NVS `"menu_design"`, `Cancel` discards). |
 
 ---
 
@@ -373,7 +408,7 @@ Displays firmware name (`VRXFILE-FW-TWatch-S3`), version (`2.0.0`), target devic
 
 ---
 
-## 8. Main Menu Page 4: Timekeeping, Signaling, Games, and Vibration
+## 8. Main Menu Page 4: Timekeeping, Signaling, Diagnostics, and Vibration
 
 ### 8.1 Alarm
 
@@ -399,9 +434,18 @@ Immediately transmits continuous ITU `... --- ...` (160 ms unit) across three sy
 
 Expanded interactive table of **87 entries**: 26 English letters (`EN`: A–Z), 33 Russian letters (`RU`: А–Я, Ё), **10 Digits** (`0-9`: 0–9 per ITU-R M.1677), and **18 Punctuation marks** (`SYM`: `. , ? ! : ; - / ( ) " ' = + @ & _ $`). Top-right button jumps across sections (`EN → RU → 0-9 → SYM`). Tapping any row plays its Morse code at 800 Hz CW (110 ms dot, 330 ms dash) with synchronized visual element highlighting.
 
-### 8.7 Tetris
+### 8.7 Test watch (Hardware Diagnostics)
 
-10×20 well, 7 tetrominoes, wall-kick rotation, ghost piece, `NEXT` preview, score, lines, and levels 1–15 (700 ms down to 120 ms drop interval). Bottom 5 buttons control Left, Right, Down, Rotate, and Pause; top-right **RST** restarts.
+Interactive **8-mode hardware diagnostics suite** (`app_test_watch.h`) presented as a scrollable menu (`UP`/`DOWN` buttons on the right) for verifying every major T-Watch S3 Plus subsystem:
+
+1. **Test display:** Cycles ST7789V solid R/G/B/W/K fills, color bars, gradient, and checkerboard patterns.
+2. **Test touch:** Displays live FT6236/FT6336U `(X, Y)` coordinates, touch state, and finger drawing trail.
+3. **Test vibro:** Triggers repeatable DRV2605L ERM haptic pulses with live status confirmation.
+4. **Test speaker:** Plays test tones and melodies over the MAX98357A I2S amplifier.
+5. **Test microphone:** Captures 16 kHz SPM1423HM4H-B PDM I2S audio, rendering a live VU meter, peak hold, and 32-sample waveform.
+6. **Test BMA423:** Probes I2C chip ID (`0x13`) and renders live 3-axis `X/Y/Z` acceleration bars, tilt angles, die temperature, and step counter.
+7. **Test GPS:** Monitors `BLDO1` rail status, UART 38400 baud byte rate, valid NMEA sentences, satellite count, and coordinates.
+8. **Test RTC:** Checks PCF8563 (`0x51`) I2C ACK, 32.768 kHz second ticks, and live date/time registers.
 
 ### 8.8 Paint
 
@@ -574,29 +618,29 @@ Interactive 2-page reference for the **Standard Model of Elementary Particles** 
 
 ---
 
-## 11. Main Menu Page 7: Classic Board and Arcade Games
+## 11. Main Menu Page 7: Classic Board, Arcade, and Fallout 76 Games
 
 | Grid Position (3×3) | Application | Summary |
 | --- | --- | --- |
-| Row 1 (1–3) | Chess / Checkers / Pac-Man | Full-rules 8×8 Chess & Draughts (AI / 2P), classic 15×15 Pac-Man |
+| Row 1 (1–3) | Chess / Checkers / Pac-Man | Full-rules 8×8 Chess & Draughts (AI / 2P + audio), classic 15×15 Pac-Man |
 | Row 2 (4–6) | Arkanoid / Flappy Bird / Space Invaders | Brick-breaker, side-scrolling Flappy Bird, retro Space Invaders |
-| Row 3 (7–9) | *(reserved slots)* | Available for future firmware modules |
+| Row 3 (7–9) | Tetris / Wastelad / Atomic Command | Classic 10×20 Tetris + Fallout 76 Pip-Boy RPG & missile defense |
 
-All six games on Page 7 follow the unified **Tetris** screen architecture (`240×240` offscreen sprite, top status bar with red **X** and top-right **RST** restart button, compact HUD strip, responsive touch controls, non-blocking `loop()` scheduling, and a modal **Game Over** dialog with green **OK**).
+All nine games on Page 7 follow the unified **Tetris** screen architecture (`240×240` offscreen sprite, top status bar with red **X** and top-right **RST** restart button, compact HUD strip, responsive touch controls, non-blocking `loop()` scheduling, sound effects honoring *Settings → Sound*, and a modal **Game Over** dialog with green **OK**).
 
 ### 11.1 Chess
 
 Full-rules 8×8 chess engine (`app_chess.h`) supporting both single-player vs. built-in AI and pass-and-play two-player mode:
 
 * **Complete Chess Rules:** Enforces strict legal move generation (king safety & check filtering), **check**, **checkmate**, **stalemate**, 50-move / insufficient-material **draw**, kingside & queenside **castling**, **en passant** captures, and automatic **queen promotion**.
-* **Visual Aids & Controls:** Tap any friendly piece to highlight all legal destination squares (dots for moves, red borders for captures) plus last-move highlighting and red king warning in check. Bottom strip provides **AI / 2P** mode switching and move/turn telemetry; Black AI runs a non-blocking 2-ply minimax search with piece-square tables.
+* **Visual Aids, Audio & Controls:** Tap any friendly piece to highlight all legal destination squares (dots for moves, red borders for captures) plus last-move highlighting and red king warning in check. Plays distinct MAX98357A sound effects for piece moves, captures, checks, and game end. Bottom strip provides **AI / 2P** mode switching and move/turn telemetry; Black AI runs a non-blocking 2-ply minimax search with piece-square tables.
 
 ### 11.2 Checkers
 
 Classic 8×8 draughts (`app_checkers.h`) with full tournament capture rules:
 
 * **Mandatory Jumps & Multi-Jump Chains:** Highlights jump-capable pieces whenever a capture is available, enforces mandatory jumps, chains multi-jump sequences automatically on the active piece, and crowns pieces reaching the opposite back rank as **Kings** (4-diagonal movement).
-* **AI / 2P Modes:** Displays live White/Black piece counts and turn indicator; bottom strip toggles **AI / 2P** mode (2-ply Black AI prioritizing captures, multi-jumps, and promotions), while top-right **RST** starts a fresh game.
+* **AI / 2P Modes & Audio:** Plays synthesized move, jump/capture, king crowning, and win/loss sound effects over MAX98357A. Displays live White/Black piece counts and turn indicator; bottom strip toggles **AI / 2P** mode (2-ply Black AI prioritizing captures, multi-jumps, and promotions), while top-right **RST** starts a fresh game.
 
 ### 11.3 Pac-Man
 
@@ -626,16 +670,85 @@ Retro arcade shooter (`app_space_invaders.h`) with classic destructible bunkers 
 * **Formation, UFO & Shields:** Features a 4×7 animated alien formation across 3 sprite rows (`30 / 20 / 10 pts`) whose march speeds up as fewer invaders remain, periodic **Mystery UFO** flyovers (`+100 pts`), **3 destructible 4×2 green shields** eroded by both player and enemy fire, and wave-clear bonuses (`+200 × wave`).
 * **Controls & HUD:** Top HUD shows score (`SC`), wave (`WV`), 3 life triangles, and `PLAY/PAUSE/OVER` status. Bottom 5 buttons provide **`<<`**, **`<`**, **`FIRE`**, **`>`**, and **Pause** (`||`), and tapping directly inside the arena steers the laser cannon and fires simultaneously.
 
+### 11.7 Tetris
+
+Classic falling-blocks puzzle (`app_tetris.h`): 10×20 well, 7 tetrominoes, wall-kick rotation, ghost landing preview, `NEXT` piece window, score, line count, and levels 1–15 (700 ms down to 120 ms drop interval). Bottom 5 buttons control Left, Right, Down, Rotate, and Pause; top-right **RST** restarts.
+
+### 11.8 Wastelad
+
+Fallout 76 Pip-Boy holotape RPG minigame (`app_wastelad.h`):
+
+* **Overworld & Turn-Based Combat:** Explore a 13×7 phosphor-green Pip-Boy wasteland map collecting bottle caps and stimpaks while encountering Radroaches, Raiders, and Deathclaws. Entering combat transitions into a turn-based RPG battle view with **ATK** (Attack), **HEAL** (Stimpak), and **RUN** commands, XP leveling, and Pip-Boy sound effects.
+* **Controls:** Bottom touch pad (`<`, `^`, `v`, `>`, **Pause** `||`) navigates the overworld and triggers combat actions; top-right **RST** starts a new expedition.
+
+### 11.9 Atomic Command
+
+Fallout 76 Pip-Boy missile defense arcade (`app_atomic_command.h`):
+
+* **Defense & Scoring:** Protects 4 iconic landmarks from waves of incoming ICBMs, splitting MIRV warheads, and high-altitude bombers. Tap anywhere in the sky (or use the bottom crosshair/fire buttons) to launch anti-ballistic missiles that detonate into expanding blast rings capable of chaining multiple intercepts.
+* **HUD & Progression:** Displays score (`SC`), wave (`WV`), surviving landmarks, and remaining interceptor ammo; awards wave bonuses and accelerates enemy trajectories each wave.
+
 ---
 
-## 12. Troubleshooting
+## 12. Main Menu Page 8: Fallout 76 Holotape Games, OpenStreetMap, and TV Out
+
+| Grid Position (3×3) | Application | Summary |
+| --- | --- | --- |
+| Row 1 (1–3) | Zeta Invaders / Grognak & the Ruby Ruins / Automatron | Three Fallout 76 Pip-Boy holotape arcade & RPG minigames |
+| Row 2 (4–6) | Nuka Tapper / OpenStreetMap / TV Out | 4-lane Pip-Boy bartender arcade, live OSM tile map, composite CVBS video out |
+| Row 3 (7–9) | *(reserved slots)* | Available for future firmware modules |
+
+### 12.1 Zeta Invaders
+
+Fallout 76 Pip-Boy retro alien shooter (`app_zeta_invaders.h`): pits your phosphor-green laser defense cannon against a 4×7 formation of Zetan invaders, saucer UFO bonus flyovers, and destructible bunkers across escalating waves, controlled via bottom directional/fire buttons or direct arena tap.
+
+### 12.2 Grognak & the Ruby Ruins
+
+Fallout 76 Pip-Boy fantasy dungeon RPG (`app_grognak.h`): explore a 13×7 dungeon grid as Grognak the Barbarian, looting treasure chests and potions while fighting turn-based encounters against dungeon creatures and bosses with HP/MP/XP progression, axe strikes, and healing potions.
+
+### 12.3 Automatron
+
+Fallout 4/76 Pip-Boy Robotron-style arena survival shooter (`app_automatron.h`): survive waves of encroaching Protectrons, Eyebots, and Assaultrons inside an enclosed Pip-Boy CRT arena with directional movement, rapid laser fire, escalating robot density, and wave-clear scoring.
+
+### 12.4 Nuka Tapper
+
+Fallout 76 Pip-Boy 4-lane bartender arcade (`app_nuka_tapper.h`): hop between 4 counter lanes to slide chilled Nuka-Cola bottles toward advancing wasteland patrons before they reach the tap, catch sliding empty mugs before they shatter, and collect bonus bottle-cap tips.
+
+### 12.5 OpenStreetMap
+
+Live raster map viewer (`app_openstreetmap.h`, *requires Wi-Fi enabled*):
+
+* **OSM Tile Usage Policy Compliance:** Downloads PNG map tiles from `https://tile.openstreetmap.org/{z}/{x}/{y}.png` (`https://openstreetmap.org`) using a mandatory custom HTTP `User-Agent` header (`VRXFILE-FW-TWatch-S3/2.0 (LILYGO T-Watch S3 Plus; contact: vrxfile@mail.ru)`), enforces request pacing (`120 ms`), respects `Cache-Control` / `ETag` (`If-None-Match`) conditional revalidation, and maintains a **16-slot PSRAM LRU tile cache** (`300 s` min / `3600 s` default TTL) to prevent redundant server hits and avoid OSM blocking.
+* **Location & PSRAM Rendering:** Resolves your current position identically to **Weather** (Wi-Fi `auto:ip` → GPS → saved capital fallback) and plots a live position dot on the `240×168` map sprite allocated strictly in **PSRAM** (`MALLOC_CAP_SPIRAM` + `LGFX_Sprite.setPsram(true)`).
+* **Controls:** Bottom toolbar provides **Pan** (`<`, `^`, `v`, `>`), **Zoom** (`-` / `+`, levels `2–18`, default `15`), **Auto-Refresh Interval** (`OFF`, `15s`, `30s`, `60s`, `5m`), and **LOC** (re-center on current coordinates). Zoom and refresh interval persist in Flash NVS (`watch_cfg`).
+
+### 12.6 TV Out (Composite Video PAL / NTSC / SECAM)
+
+Live composite video (CVBS) screen mirroring (`app_tv_out.h`) that duplicates the watch's `240×240` display onto a television or CRT monitor through the ESP32-S3 USB data pins **GPIO19 (`D-`)** and **GPIO20 (`D+`)**:
+
+* **Strictly Volatile (RAM-Only) & Charge-Safe Mode Toggle:** The top card switches `GPIO19` / `GPIO20` between **USB Serial** (default) and **TV Out (CVBS)**, reflected immediately by the **`USB`** / **`TV`** badge in the top status bar. By design, **TV Out** state (enabled/disabled, pin swap, video standard) is **never saved to Flash/NVS**, so rebooting the watch always restores **USB Serial** safely. Whenever a USB charger is connected, the firmware automatically disables **TV Out**, switches `GPIO19`/`GPIO20` back to **USB Serial**, and deactivates the **TV Out** icon in the main menu until charging stops.
+* **PSRAM Framebuffer:** Allocates the `14,400`-byte (`240×240`, 2 bits/pixel) CVBS mirror buffer in **PSRAM** (`MALLOC_CAP_SPIRAM`, with automatic internal DRAM fallback) on start and frees it via `heap_caps_free()` when stopped.
+* **Pin Swap (`IO19 ⇔ IO20`) & Video Standard (`PAL / NTSC / SECAM`):**
+  * Left card swaps `GPIO19 ⇔ GPIO20` live in software in case the resistors in your adapter cable are soldered reversed.
+  * Right card cycles live through **PAL 50Hz** (`312` lines, `64.0 µs`/line, `240` active lines), **NTSC 60Hz** (`262` lines, `63.5 µs`/line, `224` active lines), and **SECAM 50Hz** (CCIR `312` lines, `64.0 µs`/line, `240` active lines).
+* **2-Bit Resistor DAC & On-Screen Schematic (`uUSB(2,3,5) -> R+ESD -> RCA`):**
+  * **Micro USB Pin 2 (`D-`, `GPIO19`)** — LSB / Sync via **`1 kΩ`** resistor (controls blanking/black level and sync pulses).
+  * **Micro USB Pin 3 (`D+`, `GPIO20`)** — MSB / Luma via **`470 Ω`** resistor (controls pixel brightness/white level).
+  * **Micro USB Pin 5 (`GND`)** — Common ground connected to the RCA outer shield and bidirectional **ESD TVS** protection diode clamp.
+  * Both resistors sum into the **Yellow RCA** center tip (`75 Ω` load), yielding monotonic 2-bit CVBS voltages (`00` Sync `0.00 V`, `01` Black `~0.20 V`, `10` Gray `~0.43 V`, `11` White `~0.63 V`).
+
+---
+
+## 13. Troubleshooting
 
 | Symptom / Indicator | Likely Cause | Recommended Action |
 | --- | --- | --- |
 | Display does not wake on a single tap | Watch entered ESP32-S3 Light Sleep (`BL_STATE_OFF`) | Use an enabled source from *Settings → Wake condition*: `2x`/`3x TAP` (60–450 ms apart), BMA423 wrist tilt, or press the **IO0** side button. |
 | *GPS* or *GPS SDR* icon is grayed out, or *GPS* shows `Error` | `GPS power (BLDO1)` is disabled or no UART data for >5 s | Enable `GPS power (BLDO1)` in *Settings → Power settings* and test outdoors. |
 | *Lora SDR* icon is grayed out | `LoRa power (ALDO4)` is disabled | Enable `LoRa power (ALDO4)` in *Settings → Power settings* and select your band in *Settings → Lora frequency*. |
-| Wi-Fi apps, *Weather*, *NASA EPIC photo*, or *Sun activity* icons are grayed out | Master Wi-Fi switch is disabled in *Settings → Wi-Fi* | Enable **Wi-Fi** in *Settings → Wi-Fi* (also unlocks *Wi-Fi autoconnect*), check `INTERNET` in *Wi-Fi info*, and set your personal `WEATHER_API_KEY` for *Weather*. |
+| Wi-Fi apps, *Weather*, *NASA EPIC*, *Sun activity*, or *OpenStreetMap* icons are grayed out | Master Wi-Fi switch is disabled in *Settings → Wi-Fi* | Enable **Wi-Fi** in *Settings → Wi-Fi* (also unlocks *Wi-Fi autoconnect*), check `INTERNET` in *Wi-Fi info*, and set your personal `WEATHER_API_KEY` for *Weather*. |
+| *TV Out* icon is grayed out or reverts to *USB Serial* automatically | Watch is connected to a USB charger (`batteryCharging`) | Normal charging protection — unplug the USB charger to re-enable *TV Out*. |
+| USB Serial disappears while *TV Out* is ON, or CRT shows rolling/inverted picture | *TV Out* repurposes `GPIO19`/`GPIO20` for CVBS; cable resistors or TV standard may differ | Toggle **TV Out** off, connect a USB charger, or reboot the watch (always boots in **USB Serial**). Try **IO19 ⇔ IO20** (`SWAP`) and cycle **PAL / NTSC / SECAM** to match your television. |
 | Wi-Fi disconnects in *Wi-Fi jam detect*, *Wi-Fi SDR*, *Wi-Fi CSI*, *Wi-Fi AP*, or *Bluetooth HID* | Expected during promiscuous scanning, SoftAP mode, or BLE HID DRAM/radio allocation | Tap **X** to exit; the watch automatically stops SoftAP/BLE/promiscuous mode and restores Wi-Fi STA. |
 | Host won't reconnect to *BLE HID* after reflashing | Stale bonding keys cached on the host OS | Remove ("Forget") `T-Watch S3 KB/Mouse/Pres` in host Bluetooth settings and pair again. |
 | Touchscreen too stiff or overly sensitive | FT6236/FT6336U threshold needs calibration | Adjust reg. `0x80` (30–80, default 50) in *Settings → Touch sensitivity* and tap **OK**. |

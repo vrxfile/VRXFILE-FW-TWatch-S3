@@ -5,7 +5,8 @@
 //   - Display brightness PWM helpers & timeout lookup
 //   - LoRa frequency (433/868/915/920 MHz, default 868 MHz) & CPU frequency
 //     (80/160/240 MHz, default 80 MHz) sanitizers and ESP32 clock switcher
-//   - NVS Flash persistence: loadWatchSettings(), saveWatchSettings()
+//   - NVS Flash persistence: loadWatchSettings(), saveWatchSettings() (incl. clk_face)
+//   - Clock settings (moved from app_clock.h): UTC/GPS/NTP sync, field editor
 //   - Settings UI renderer: drawSettingsScreen()
 //   - Settings touch handler: handleSettingsScreenTap()
 // ============================================================================
@@ -76,6 +77,12 @@ void loadWatchSettings() {
   settingUiStyle           = UI_STYLE_COLOR;
   settingLoraFreqMhz       = LORA_FREQ_DEFAULT_MHZ;
   settingCpuFreqMhz        = CPU_FREQ_DEFAULT_MHZ;
+  settingClockFace         = 0;
+  settingStartApp          = (uint8_t)SCREEN_MAIN_MENU;
+  settingSoundEnabled      = true;
+  settingSoundVolume       = SOUND_VOL_DEFAULT_PCT;
+  settingTouchSwipe        = false;
+  settingMenuDesign        = MENU_DESIGN_ICONS;
 
   if (!settingsPrefs.begin("watch_cfg", true)) {
     buildUiStyleLut(settingUiStyle);
@@ -122,6 +129,23 @@ void loadWatchSettings() {
   uint16_t savedCpuMhz = settingsPrefs.getUShort("cpu_freq", CPU_FREQ_DEFAULT_MHZ);
   settingCpuFreqMhz = sanitizeCpuFreqMhz(savedCpuMhz);
 
+  uint8_t savedClkFace = settingsPrefs.getUChar("clk_face", 0);
+  settingClockFace = (savedClkFace < CLOCK_FACE_COUNT) ? savedClkFace : 0;
+
+  uint8_t savedStartApp = settingsPrefs.getUChar("start_app", (uint8_t)SCREEN_MAIN_MENU);
+  settingStartApp = (savedStartApp <= (uint8_t)SCREEN_TV_OUT)
+                      ? savedStartApp
+                      : (uint8_t)SCREEN_MAIN_MENU;
+
+  settingSoundEnabled = settingsPrefs.getBool("snd_en", true);
+  uint8_t savedSndVol = settingsPrefs.getUChar("snd_vol", SOUND_VOL_DEFAULT_PCT);
+  if (savedSndVol > 100) savedSndVol = 100;
+  settingSoundVolume = savedSndVol;
+
+  settingTouchSwipe = settingsPrefs.getBool("touch_swipe", false);
+  uint8_t savedMenuDesign = settingsPrefs.getUChar("menu_design", MENU_DESIGN_ICONS);
+  settingMenuDesign = (savedMenuDesign == MENU_DESIGN_PIPBOY) ? MENU_DESIGN_PIPBOY : MENU_DESIGN_ICONS;
+
   stepCount          = settingsPrefs.getULong("step_cnt", 0);
   stepCountBase      = stepCount;
   lastSavedStepCount = stepCount;
@@ -148,6 +172,7 @@ void loadWatchSettings() {
   timerRingtone      = (settingsPrefs.getUChar("tmr_t", 0) == 1) ? RINGTONE_BELL : RINGTONE_BEEP;
   loadWifiApSettingsFromPrefs();
   loadNasaEpicSettingsFromPrefs();
+  loadOsmSettingsFromPrefs();
   settingsPrefs.end();
 }
 
@@ -168,6 +193,10 @@ void saveWatchSettings() {
   if (settingUiStyle >= UI_STYLE_COUNT) settingUiStyle = UI_STYLE_COLOR;
   settingLoraFreqMhz = sanitizeLoraFreqMhz(settingLoraFreqMhz);
   settingCpuFreqMhz  = sanitizeCpuFreqMhz(settingCpuFreqMhz);
+  if (settingClockFace >= CLOCK_FACE_COUNT) settingClockFace = 0;
+  if (settingStartApp > (uint8_t)SCREEN_TV_OUT) settingStartApp = (uint8_t)SCREEN_MAIN_MENU;
+  if (settingSoundVolume > 100) settingSoundVolume = 100;
+  if (settingMenuDesign != MENU_DESIGN_PIPBOY) settingMenuDesign = MENU_DESIGN_ICONS;
 
   if (!settingsPrefs.begin("watch_cfg", false)) return;
   settingsPrefs.putBool("wifi_en", settingWifiEnabled);
@@ -187,6 +216,12 @@ void saveWatchSettings() {
   settingsPrefs.putUChar("ui_style", settingUiStyle);
   settingsPrefs.putUShort("lora_freq", settingLoraFreqMhz);
   settingsPrefs.putUShort("cpu_freq", settingCpuFreqMhz);
+  settingsPrefs.putUChar("clk_face", settingClockFace);
+  settingsPrefs.putUChar("start_app", settingStartApp);
+  settingsPrefs.putBool("snd_en", settingSoundEnabled);
+  settingsPrefs.putUChar("snd_vol", settingSoundVolume);
+  settingsPrefs.putBool("touch_swipe", settingTouchSwipe);
+  settingsPrefs.putUChar("menu_design", settingMenuDesign);
   settingsPrefs.putBool("w_auto", weatherAutoLocate);
   settingsPrefs.putUChar("w_city", weatherCityIdx);
 
@@ -209,11 +244,449 @@ void saveWatchSettings() {
   settingsPrefs.putBool("epic_auto", nasaEpicAutoLocate);
   settingsPrefs.putUChar("epic_city", nasaEpicCityIdx);
   settingsPrefs.putUChar("epic_lyr", (uint8_t)nasaEpicLayer);
+  settingsPrefs.putUChar("osm_zoom", osmZoom);
+  settingsPrefs.putUChar("osm_rfr", osmRefreshIdx);
   settingsPrefs.end();
 }
 
-// Draw Settings screen (12-item options list and editing sub-screens, 11 languages)
+// ============================================================================
+// START APPLICATION PICKER TABLE (Main menu + all 69 watch apps = 70 entries)
+// ============================================================================
+struct StartAppOption {
+  uint8_t screenId;
+  const char* label;
+};
+
+#define START_APP_OPT_COUNT    70
+#define START_APP_VISIBLE_ROWS 5
+
+static const StartAppOption START_APP_OPTIONS[START_APP_OPT_COUNT] = {
+  { (uint8_t)SCREEN_MAIN_MENU,       "Main menu" },
+  { (uint8_t)SCREEN_CALENDAR,        "Calendar" },
+  { (uint8_t)SCREEN_CALC,            "Calc" },
+  { (uint8_t)SCREEN_CLOCK,           "Clock" },
+  { (uint8_t)SCREEN_GPS,             "GPS" },
+  { (uint8_t)SCREEN_IR,              "IR" },
+  { (uint8_t)SCREEN_STEPS,           "Step counter" },
+  { (uint8_t)SCREEN_INCLINOMETER,    "Inclinometer" },
+  { (uint8_t)SCREEN_EARTH,           "Earth" },
+  { (uint8_t)SCREEN_SETTINGS,        "Settings" },
+  { (uint8_t)SCREEN_WIFI_CONNECT,    "Wi-Fi connect" },
+  { (uint8_t)SCREEN_WIFI_LIST,       "Wi-Fi list" },
+  { (uint8_t)SCREEN_WIFI_ANALYZER,   "Wi-Fi analyzer" },
+  { (uint8_t)SCREEN_WIFI_INFO,       "Wi-Fi info" },
+  { (uint8_t)SCREEN_WIFI_JAM,        "Wi-Fi jammer" },
+  { (uint8_t)SCREEN_HOSTS_SCAN,      "Hosts scan" },
+  { (uint8_t)SCREEN_BT_SCAN,         "Bluetooth scan" },
+  { (uint8_t)SCREEN_SOUND_SPEC,      "Sound spectrom." },
+  { (uint8_t)SCREEN_SOUND_GEN,       "Sound generator" },
+  { (uint8_t)SCREEN_ASCII,           "ASCII table" },
+  { (uint8_t)SCREEN_PERIODIC,        "Periodic table" },
+  { (uint8_t)SCREEN_E_ADDITIVES,     "Food additives" },
+  { (uint8_t)SCREEN_TEMP,            "Temp. sensor" },
+  { (uint8_t)SCREEN_ACCEL,           "Accel. sensor" },
+  { (uint8_t)SCREEN_SUN_ACTIVITY,    "Sun activity" },
+  { (uint8_t)SCREEN_WEATHER,         "Weather" },
+  { (uint8_t)SCREEN_SYSTEM_INFO,     "System info" },
+  { (uint8_t)SCREEN_ABOUT_FW,        "About firmware" },
+  { (uint8_t)SCREEN_ALARM,           "Alarm" },
+  { (uint8_t)SCREEN_STOPWATCH,       "Stopwatch" },
+  { (uint8_t)SCREEN_TIMER,           "Timer" },
+  { (uint8_t)SCREEN_FLASHLIGHT,      "Flashlight" },
+  { (uint8_t)SCREEN_SOS,             "SOS signal" },
+  { (uint8_t)SCREEN_MORSE,           "Morse code" },
+  { (uint8_t)SCREEN_TEST_WATCH,      "Test watch" },
+  { (uint8_t)SCREEN_PAINT,           "Paint" },
+  { (uint8_t)SCREEN_ACCEL_SPEC,      "Accel. spectrom." },
+  { (uint8_t)SCREEN_BT_KEYBOARD,     "BT keyboard" },
+  { (uint8_t)SCREEN_BT_MOUSE,        "BT mouse" },
+  { (uint8_t)SCREEN_BT_PRESENTER,    "BT presenter" },
+  { (uint8_t)SCREEN_COLOR_TABLE,     "Color table" },
+  { (uint8_t)SCREEN_RESISTOR_TABLE,  "Resistor table" },
+  { (uint8_t)SCREEN_VOLTAGE_DIVIDER, "Voltage divider" },
+  { (uint8_t)SCREEN_NOTE_CHART,      "Note chart" },
+  { (uint8_t)SCREEN_PCB_TRACE,       "PCB trace width" },
+  { (uint8_t)SCREEN_WIFI_SDR,        "Wi-Fi SDR" },
+  { (uint8_t)SCREEN_WIFI_CSI,        "Wi-Fi CSI" },
+  { (uint8_t)SCREEN_WIFI_AP,         "Wi-Fi AP" },
+  { (uint8_t)SCREEN_NASA_EPIC,       "NASA EPIC photo" },
+  { (uint8_t)SCREEN_GPS_SDR,         "GPS SDR" },
+  { (uint8_t)SCREEN_LORA_SDR,        "Lora SDR" },
+  { (uint8_t)SCREEN_DTMF_TABLE,      "DTMF table" },
+  { (uint8_t)SCREEN_DTMF_DECODER,    "DTMF decoder" },
+  { (uint8_t)SCREEN_MORSE_DECODER,   "Morse decoder" },
+  { (uint8_t)SCREEN_STANDARD_MODEL,  "Standard Model" },
+  { (uint8_t)SCREEN_CHESS,           "Chess" },
+  { (uint8_t)SCREEN_CHECKERS,        "Checkers" },
+  { (uint8_t)SCREEN_PACMAN,          "Pac-Man" },
+  { (uint8_t)SCREEN_ARKANOID,        "Arkanoid" },
+  { (uint8_t)SCREEN_FLAPPY_BIRD,     "Flappy Bird" },
+  { (uint8_t)SCREEN_SPACE_INVADERS,  "Space Invaders" },
+  { (uint8_t)SCREEN_TETRIS,          "Tetris" },
+  { (uint8_t)SCREEN_WASTELAD,        "Wastelad" },
+  { (uint8_t)SCREEN_ATOMIC_COMMAND,  "Atomic Command" },
+  { (uint8_t)SCREEN_ZETA_INVADERS,   "Zeta Invaders" },
+  { (uint8_t)SCREEN_GROGNAK,         "Grognak & the Ruby Ruins" },
+  { (uint8_t)SCREEN_AUTOMATRON,      "Automatron" },
+  { (uint8_t)SCREEN_NUKA_TAPPER,     "Nuka Tapper" },
+  { (uint8_t)SCREEN_OPENSTREETMAP,   "OpenStreetMap" },
+  { (uint8_t)SCREEN_TV_OUT,          "TV Out" }
+};
+
+uint8_t findStartAppOptionIdx(uint8_t screenId) {
+  for (uint8_t i = 0; i < START_APP_OPT_COUNT; i++) {
+    if (START_APP_OPTIONS[i].screenId == screenId) return i;
+  }
+  return 0; // Default: Main menu
+}
+
+const char* getStartAppLabel(uint8_t screenId) {
+  return START_APP_OPTIONS[findStartAppOptionIdx(screenId)].label;
+}
+
+// ============================================================================
+// CLOCK SETTINGS SUB-SCREEN (MOVED FROM app_clock.h)
+// UTC/GPS/NTP sync, RTC time/date field editor, draw & touch handler
+// ============================================================================
+
+// Compute weekday from date (0 = Sun, 1 = Mon .. 6 = Sat) and apply UTC offset
+void applyUtcOffsetToDateTime(uint16_t year, uint8_t month, uint8_t day,
+                              uint8_t hour, uint8_t minute, uint8_t second,
+                              int8_t offsetHours, DateTimeRTC &out) {
+  int16_t h = (int16_t)hour + (int16_t)offsetHours;
+  int16_t d = (int16_t)day;
+  int16_t m = (int16_t)month;
+  int16_t y = (int16_t)year;
+
+  while (h >= 24) {
+    h -= 24;
+    d++;
+    uint8_t dim = getDaysInMonth((uint8_t)m, (uint16_t)y);
+    if (d > dim) {
+      d = 1;
+      m++;
+      if (m > 12) {
+        m = 1;
+        y++;
+      }
+    }
+  }
+  while (h < 0) {
+    h += 24;
+    d--;
+    if (d < 1) {
+      m--;
+      if (m < 1) {
+        m = 12;
+        y--;
+      }
+      d = getDaysInMonth((uint8_t)m, (uint16_t)y);
+    }
+  }
+
+  static const uint8_t sakamoto[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+  int16_t sy = (m < 3) ? (y - 1) : y;
+  uint8_t dow = (uint8_t)((sy + sy / 4 - sy / 100 + sy / 400 + sakamoto[m - 1] + d) % 7);
+
+  out.year      = (uint16_t)y;
+  out.month     = (uint8_t)m;
+  out.day       = (uint8_t)d;
+  out.hour      = (uint8_t)h;
+  out.minute    = minute;
+  out.second    = second;
+  out.dayOfWeek = dow;
+}
+
+// Sync RTC clock from GPS (when valid GPS fix is available)
+bool syncClockFromGPS() {
+  if (!(gps.location.isValid() && gps.date.isValid() && gps.time.isValid() && gps.date.year() >= 2020)) {
+    return false;
+  }
+  applyUtcOffsetToDateTime((uint16_t)gps.date.year(),
+                           (uint8_t)gps.date.month(),
+                           (uint8_t)gps.date.day(),
+                           (uint8_t)gps.time.hour(),
+                           (uint8_t)gps.time.minute(),
+                           (uint8_t)gps.time.second(),
+                           utcOffset,
+                           editTime);
+  writeRTC(editTime);
+  rtcTime = editTime;
+  snprintf(clockSyncStatusMsg, sizeof(clockSyncStatusMsg), "GPS SYNC OK");
+  clockSyncStatusMs = millis();
+  return true;
+}
+
+// Sync RTC clock from standard NTP server (when Wi-Fi is connected)
+bool syncClockFromNTP() {
+  if (!settingWifiEnabled || WiFi.status() != WL_CONNECTED) {
+    return false;
+  }
+  snprintf(clockSyncStatusMsg, sizeof(clockSyncStatusMsg), "SYNCING NTP...");
+  clockSyncStatusMs = millis();
+  renderCurrentScreen();
+
+  configTime((long)utcOffset * 3600L, 0, NTP_SERVER_PRIMARY, NTP_SERVER_SECONDARY);
+  struct tm timeinfo;
+  if (getLocalTime(&timeinfo, 4000)) {
+    editTime.year      = (uint16_t)(timeinfo.tm_year + 1900);
+    editTime.month     = (uint8_t)(timeinfo.tm_mon + 1);
+    editTime.day       = (uint8_t)timeinfo.tm_mday;
+    editTime.hour      = (uint8_t)timeinfo.tm_hour;
+    editTime.minute    = (uint8_t)timeinfo.tm_min;
+    editTime.second    = (uint8_t)timeinfo.tm_sec;
+    editTime.dayOfWeek = (uint8_t)(timeinfo.tm_wday % 7);
+    writeRTC(editTime);
+    rtcTime = editTime;
+    snprintf(clockSyncStatusMsg, sizeof(clockSyncStatusMsg), "NTP SYNC OK");
+    clockSyncStatusMs = millis();
+    return true;
+  }
+  snprintf(clockSyncStatusMsg, sizeof(clockSyncStatusMsg), "NTP SYNC ERR");
+  clockSyncStatusMs = millis();
+  return false;
+}
+
+// Adjust selected Clock field by delta (-1 or +1)
+void adjustClockField(int8_t delta) {
+  switch (activeField) {
+    case FIELD_HOUR:
+      editTime.hour = (editTime.hour + 24 + delta) % 24;
+      break;
+    case FIELD_MIN:
+      editTime.minute = (editTime.minute + 60 + delta) % 60;
+      break;
+    case FIELD_SEC:
+      editTime.second = (editTime.second + 60 + delta) % 60;
+      break;
+    case FIELD_UTC:
+      utcOffset += delta;
+      if (utcOffset > 14)  utcOffset = -12;
+      if (utcOffset < -12) utcOffset = 14;
+      break;
+    case FIELD_MONTH: {
+      int16_t m = (int16_t)editTime.month + delta;
+      if (m > 12) m = 1;
+      if (m < 1)  m = 12;
+      editTime.month = (uint8_t)m;
+      uint8_t maxD = getDaysInMonth(editTime.month, editTime.year);
+      if (editTime.day > maxD) editTime.day = maxD;
+      break;
+    }
+    case FIELD_YEAR: {
+      int16_t y = (int16_t)editTime.year + delta;
+      if (y > 2099) y = 2000;
+      if (y < 2000) y = 2099;
+      editTime.year = (uint16_t)y;
+      uint8_t maxD = getDaysInMonth(editTime.month, editTime.year);
+      if (editTime.day > maxD) editTime.day = maxD;
+      break;
+    }
+    case FIELD_DAY: {
+      uint8_t maxD = getDaysInMonth(editTime.month, editTime.year);
+      int16_t d = (int16_t)editTime.day + delta;
+      if (d > maxD) d = 1;
+      if (d < 1)    d = maxD;
+      editTime.day = (uint8_t)d;
+      break;
+    }
+    case FIELD_DOW:
+      editTime.dayOfWeek = (editTime.dayOfWeek + 7 + delta) % 7;
+      break;
+  }
+}
+
+// Draw Clock settings sub-screen (view and edit time/date + GPS/NTP sync)
+void drawClockSettingsScreen() {
+  canvas.fillScreen(COLOR_BG);
+  drawTopStatusBar();
+  drawTopLeftCloseIcon();
+  drawTopRightGearIcon(isEditingClock);
+
+  const DateTimeRTC &dt = isEditingClock ? editTime : rtcTime;
+
+  canvas.setTextDatum(top_center);
+  canvas.setFont(&fonts::Font2);
+  if (isEditingClock) {
+    if (clockSyncStatusMsg[0] != '\0' && (millis() - clockSyncStatusMs < 2500UL)) {
+      bool syncOk = (strstr(clockSyncStatusMsg, "OK") != NULL);
+      canvas.setTextColor(syncOk ? COLOR_GREEN : COLOR_WARN, COLOR_BG);
+      canvas.drawString(clockSyncStatusMsg, 120, 38);
+    } else {
+      canvas.setTextColor(COLOR_WARN, COLOR_BG);
+      canvas.drawString("EDIT MODE (Tap value)", 120, 38);
+    }
+  } else {
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
+    canvas.drawString("REAL TIME CLOCK", 120, 38);
+  }
+
+  int16_t row1Y = 92;
+  canvas.setTextDatum(middle_center);
+  canvas.setFont(&fonts::Font4);
+  canvas.setTextColor(COLOR_TEXT, COLOR_BG);
+
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%02u", dt.hour);
+  canvas.drawString(buf, 28, row1Y);
+  canvas.drawString(":", 52, row1Y);
+
+  snprintf(buf, sizeof(buf), "%02u", dt.minute);
+  canvas.drawString(buf, 76, row1Y);
+  canvas.drawString(":", 100, row1Y);
+
+  snprintf(buf, sizeof(buf), "%02u", dt.second);
+  canvas.drawString(buf, 124, row1Y);
+
+  canvas.setFont(&fonts::Font2);
+  canvas.setTextColor(COLOR_ACCENT, COLOR_BG);
+  snprintf(buf, sizeof(buf), "UTC%+d", (int16_t)utcOffset);
+  canvas.drawString(buf, 192, row1Y);
+
+  int16_t row2Y = 142;
+  canvas.setFont(&fonts::Font4);
+  canvas.setTextColor(COLOR_TEXT, COLOR_BG);
+
+  snprintf(buf, sizeof(buf), "%02u", dt.day);
+  canvas.drawString(buf, 26, row2Y);
+  canvas.drawString(".", 48, row2Y);
+
+  snprintf(buf, sizeof(buf), "%02u", dt.month);
+  canvas.drawString(buf, 70, row2Y);
+  canvas.drawString(".", 92, row2Y);
+
+  snprintf(buf, sizeof(buf), "%04u", dt.year);
+  canvas.drawString(buf, 132, row2Y);
+
+  canvas.setFont(&fonts::Font2);
+  canvas.setTextColor(COLOR_GREEN, COLOR_BG);
+  canvas.drawString(DOW_NAMES[dt.dayOfWeek % 7], 204, row2Y);
+
+  if (isEditingClock) {
+    int16_t ulX = 0, ulW = 30, ulY = row1Y + 16;
+    switch (activeField) {
+      case FIELD_HOUR:  ulX = 10;  ulW = 36; ulY = row1Y + 16; break;
+      case FIELD_MIN:   ulX = 58;  ulW = 36; ulY = row1Y + 16; break;
+      case FIELD_SEC:   ulX = 106; ulW = 36; ulY = row1Y + 16; break;
+      case FIELD_UTC:   ulX = 160; ulW = 64; ulY = row1Y + 14; break;
+      case FIELD_DAY:   ulX = 8;   ulW = 36; ulY = row2Y + 16; break;
+      case FIELD_MONTH: ulX = 52;  ulW = 36; ulY = row2Y + 16; break;
+      case FIELD_YEAR:  ulX = 98;  ulW = 68; ulY = row2Y + 16; break;
+      case FIELD_DOW:   ulX = 180; ulW = 48; ulY = row2Y + 14; break;
+    }
+    canvas.fillRect(ulX, ulY, ulW, 3, COLOR_WARN);
+
+    // Decrement button (left triangle)
+    canvas.fillRoundRect(8, 184, 50, 46, 8, COLOR_HEX_FILL);
+    canvas.drawRoundRect(8, 184, 50, 46, 8, COLOR_ACCENT);
+    canvas.fillTriangle(21, 207, 43, 194, 43, 220, COLOR_ACCENT);
+
+    // GPS sync button (active when GPS fix is available)
+    bool gpsReady = gps.location.isValid() && gps.date.isValid() && gps.time.isValid() && (gps.date.year() >= 2020);
+    uint16_t gpsFill = gpsReady ? COLOR_HEX_ACTIVE : COLOR_TOPBAR;
+    uint16_t gpsBord = gpsReady ? COLOR_GREEN : COLOR_HEX_BORDER;
+    uint16_t gpsText = gpsReady ? COLOR_GREEN : COLOR_SUBTEXT;
+    canvas.fillRoundRect(63, 184, 54, 46, 8, gpsFill);
+    canvas.drawRoundRect(63, 184, 54, 46, 8, gpsBord);
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(gpsText, gpsFill);
+    canvas.drawString("GPS", 90, 207);
+
+    // NTP sync button (active when Wi-Fi is connected)
+    bool ntpReady = (WiFi.status() == WL_CONNECTED);
+    uint16_t ntpFill = ntpReady ? COLOR_HEX_ACTIVE : COLOR_TOPBAR;
+    uint16_t ntpBord = ntpReady ? COLOR_ACCENT : COLOR_HEX_BORDER;
+    uint16_t ntpText = ntpReady ? COLOR_ACCENT : COLOR_SUBTEXT;
+    canvas.fillRoundRect(123, 184, 54, 46, 8, ntpFill);
+    canvas.drawRoundRect(123, 184, 54, 46, 8, ntpBord);
+    canvas.setTextColor(ntpText, ntpFill);
+    canvas.drawString("NTP", 150, 207);
+
+    // Increment button (right triangle)
+    canvas.fillRoundRect(182, 184, 50, 46, 8, COLOR_HEX_FILL);
+    canvas.drawRoundRect(182, 184, 50, 46, 8, COLOR_ACCENT);
+    canvas.fillTriangle(219, 207, 197, 194, 197, 220, COLOR_ACCENT);
+  }
+}
+
+// Handle touch input on Clock settings sub-screen (SETTINGS_VIEW_CLOCK)
+void handleClockSettingsScreenTap(int16_t x, int16_t y) {
+  if (x <= 44 && y <= 34) {
+    isEditingClock = false;
+    settingsView = SETTINGS_VIEW_LIST;
+    renderCurrentScreen();
+    return;
+  }
+
+  if (x >= 196 && y <= 34) {
+    if (!isEditingClock) {
+      editTime = rtcTime;
+      activeField = FIELD_HOUR;
+      isEditingClock = true;
+    } else {
+      writeRTC(editTime);
+      rtcTime = editTime;
+      isEditingClock = false;
+    }
+    renderCurrentScreen();
+    return;
+  }
+
+  if (isEditingClock) {
+    if (y >= 70 && y <= 114) {
+      if (x < 52)                   activeField = FIELD_HOUR;
+      else if (x >= 52 && x < 100)  activeField = FIELD_MIN;
+      else if (x >= 100 && x < 152) activeField = FIELD_SEC;
+      else                          activeField = FIELD_UTC;
+      renderCurrentScreen();
+      return;
+    }
+
+    if (y >= 120 && y <= 165) {
+      if (x < 48)                  activeField = FIELD_DAY;
+      else if (x >= 48 && x < 92)  activeField = FIELD_MONTH;
+      else if (x >= 92 && x < 172) activeField = FIELD_YEAR;
+      else                         activeField = FIELD_DOW;
+      renderCurrentScreen();
+      return;
+    }
+
+    if (y >= 180 && x >= 6 && x <= 60) {
+      adjustClockField(-1);
+      renderCurrentScreen();
+      return;
+    }
+
+    // GPS clock sync button
+    if (y >= 180 && x >= 61 && x <= 119) {
+      syncClockFromGPS();
+      renderCurrentScreen();
+      return;
+    }
+
+    // NTP clock sync button
+    if (y >= 180 && x >= 121 && x <= 179) {
+      syncClockFromNTP();
+      renderCurrentScreen();
+      return;
+    }
+
+    if (y >= 180 && x >= 180 && x <= 234) {
+      adjustClockField(+1);
+      renderCurrentScreen();
+      return;
+    }
+  }
+}
+
+// Draw Settings screen (13-item options list and editing sub-screens, 11 languages)
 void drawSettingsScreen() {
+  if (settingsView == SETTINGS_VIEW_CLOCK) {
+    drawClockSettingsScreen();
+    return;
+  }
+
   canvas.fillScreen(COLOR_BG);
   drawTopStatusBar();
   drawTopLeftCloseIcon();
@@ -252,6 +725,17 @@ void drawSettingsScreen() {
     snprintf(valBufs[9], sizeof(valBufs[9]), "%s", UI_STYLE_NAMES[curLang][stIdx]);
     snprintf(valBufs[10], sizeof(valBufs[10]), "%u MHz (SX1262)", (unsigned)settingLoraFreqMhz);
     snprintf(valBufs[11], sizeof(valBufs[11]), "%u MHz (ESP32-S3)", (unsigned)settingCpuFreqMhz);
+    snprintf(valBufs[12], sizeof(valBufs[12]), "%02u:%02u:%02u UTC%+d",
+             (unsigned)rtcTime.hour, (unsigned)rtcTime.minute, (unsigned)rtcTime.second, (int16_t)utcOffset);
+    snprintf(valBufs[13], sizeof(valBufs[13]), "%s", getStartAppLabel(settingStartApp));
+    if (settingSoundEnabled) {
+      snprintf(valBufs[14], sizeof(valBufs[14]), "%s / %u%%", onLbl, (unsigned)settingSoundVolume);
+    } else {
+      snprintf(valBufs[14], sizeof(valBufs[14]), "%s (%u%%)", offLbl, (unsigned)settingSoundVolume);
+    }
+    snprintf(valBufs[15], sizeof(valBufs[15]), "%s", settingTouchSwipe ? onLbl : offLbl);
+    snprintf(valBufs[16], sizeof(valBufs[16]), "%s",
+             (settingMenuDesign == MENU_DESIGN_PIPBOY) ? "Pip-Boy" : "Icons");
 
     uint8_t maxOffset = (SETTINGS_ITEM_COUNT > SETTINGS_VISIBLE_ROWS)
                           ? (uint8_t)(SETTINGS_ITEM_COUNT - SETTINGS_VISIBLE_ROWS)
@@ -288,6 +772,11 @@ void drawSettingsScreen() {
       else if (itemIdx == 9) valCol = COLOR_GREEN;
       else if (itemIdx == 10) valCol = COLOR_ACCENT;
       else if (itemIdx == 11) valCol = (settingCpuFreqMhz == 80) ? COLOR_GREEN : ((settingCpuFreqMhz == 160) ? COLOR_ACCENT : COLOR_WARN);
+      else if (itemIdx == 12) valCol = COLOR_ACCENT;
+      else if (itemIdx == 13) valCol = COLOR_GREEN;
+      else if (itemIdx == 14) valCol = settingSoundEnabled ? COLOR_GREEN : COLOR_SUBTEXT;
+      else if (itemIdx == 15) valCol = settingTouchSwipe ? COLOR_GREEN : COLOR_SUBTEXT;
+      else if (itemIdx == 16) valCol = (settingMenuDesign == MENU_DESIGN_PIPBOY) ? COLOR_GREEN : COLOR_ACCENT;
 
       if (!isEn) {
         drawUiText(valBufs[itemIdx], 12, ry + 40, valCol, COLOR_HEX_FILL, 1, 0, 2);
@@ -808,7 +1297,8 @@ void drawSettingsScreen() {
 
     const uint16_t styleSwatchColors[UI_STYLE_COUNT] = {
       COLOR_ACCENT, COLOR_RED, COLOR_GREEN, 0x3C3F, COLOR_TEXT,
-      0xFFE0, 0xFB96, 0x3DFF, 0xFC87, COLOR_TEXT
+      0xFFE0, 0xFB96, 0x3DFF, 0xFC87, COLOR_TEXT,
+      0x27EB, 0xFC64, 0xE153, 0x46EC, 0xD924, 0xFE8C
     };
     uint8_t maxStyleOff = (UI_STYLE_COUNT > UI_STYLE_VISIBLE_ROWS)
                             ? (uint8_t)(UI_STYLE_COUNT - UI_STYLE_VISIBLE_ROWS)
@@ -834,12 +1324,27 @@ void drawSettingsScreen() {
         canvas.fillRect(17, ry + 5, 8, 11, COLOR_TEXT);
         canvas.fillRect(25, ry + 5, 7, 11, COLOR_BG);
         canvas.drawRect(17, ry + 5, 15, 11, COLOR_TEXT);
+      } else if (i >= UI_STYLE_MATRIX) {
+        static const uint16_t themeSwatches[6][3] = {
+          { 0x00E1, 0x0545, 0x27EB }, // Matrix
+          { 0x20C1, 0xBA42, 0xFC64 }, // Metro 2033
+          { 0x388C, 0xE153, 0x273F }, // GTA (Miami)
+          { 0x09A2, 0x2E2B, 0xF793 }, // Fallout (Pip-Boy)
+          { 0x1905, 0xB884, 0xFFFF }, // Umbrella Corporation
+          { 0x09E6, 0xC946, 0xFE8C }  // New Year theme
+        };
+        uint8_t tIdx = (uint8_t)(i - UI_STYLE_MATRIX);
+        canvas.fillRect(17, ry + 5, 5, 11, themeSwatches[tIdx][0]);
+        canvas.fillRect(22, ry + 5, 5, 11, themeSwatches[tIdx][1]);
+        canvas.fillRect(27, ry + 5, 5, 11, themeSwatches[tIdx][2]);
+        canvas.drawRect(17, ry + 5, 15, 11, COLOR_SUBTEXT);
       } else {
         canvas.fillRoundRect(17, ry + 5, 15, 11, 3, styleSwatchColors[i]);
         canvas.drawRoundRect(17, ry + 5, 15, 11, 3, COLOR_SUBTEXT);
       }
 
       const char* sName = UI_STYLE_NAMES[curLang][i];
+      canvas.setClipRect(38, ry + 1, 136, 19);
       if (!isEn) {
         drawUiText(sName, 39, ry + 10, sel ? COLOR_GREEN : COLOR_TEXT, rowFill, 1, 0, 1);
       } else {
@@ -848,6 +1353,7 @@ void drawSettingsScreen() {
         canvas.setTextColor(sel ? COLOR_GREEN : COLOR_TEXT, rowFill);
         canvas.drawString(sName, 39, ry + 11);
       }
+      canvas.clearClipRect();
 
       canvas.drawCircle(182, ry + 10, 5, sel ? COLOR_GREEN : COLOR_SUBTEXT);
       if (sel) {
@@ -952,6 +1458,220 @@ void drawSettingsScreen() {
       }
     }
   }
+  else if (settingsView == SETTINGS_VIEW_START_APP) {
+    // Startup application picker: Main menu (first/default) + all 61 watch apps (5 visible rows) + OK / Cancel
+    const char* hdr = UI_SETTINGS_TITLES[curLang][13];
+    if (!isEn) {
+      drawUiText(hdr, 120, 38, COLOR_TEXT, COLOR_BG, 1, 1, 1);
+    } else {
+      canvas.setTextDatum(middle_center);
+      canvas.setFont(&fonts::Font2);
+      canvas.setTextColor(COLOR_TEXT, COLOR_BG);
+      canvas.drawString(hdr, 120, 38);
+    }
+
+    uint8_t maxStartOff = (START_APP_OPT_COUNT > START_APP_VISIBLE_ROWS)
+                            ? (uint8_t)(START_APP_OPT_COUNT - START_APP_VISIBLE_ROWS)
+                            : 0;
+    if (editStartAppScroll > maxStartOff) editStartAppScroll = maxStartOff;
+
+    for (uint8_t row = 0; row < START_APP_VISIBLE_ROWS; row++) {
+      uint8_t i = (uint8_t)(editStartAppScroll + row);
+      if (i >= START_APP_OPT_COUNT) break;
+      int16_t ry = (int16_t)(50 + row * 24);
+      bool sel = (editStartAppIdx == i);
+      uint16_t rowFill = sel ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL;
+      uint16_t rowBord = sel ? COLOR_GREEN : COLOR_HEX_BORDER;
+      canvas.fillRoundRect(10, ry, 184, 21, 6, rowFill);
+      canvas.drawRoundRect(10, ry, 184, 21, 6, rowBord);
+
+      char idxBuf[6];
+      snprintf(idxBuf, sizeof(idxBuf), "%02u", (unsigned)(i + 1));
+      canvas.fillRoundRect(14, ry + 3, 20, 15, 3, COLOR_TOPBAR);
+      canvas.drawRoundRect(14, ry + 3, 20, 15, 3, sel ? COLOR_GREEN : COLOR_HEX_BORDER);
+      canvas.setTextDatum(middle_center);
+      canvas.setFont(&fonts::Font0);
+      canvas.setTextColor(sel ? COLOR_GREEN : COLOR_ACCENT, COLOR_TOPBAR);
+      canvas.drawString(idxBuf, 24, ry + 11);
+
+      canvas.setTextDatum(middle_left);
+      canvas.setFont(&fonts::Font0);
+      canvas.setTextColor(sel ? COLOR_GREEN : COLOR_TEXT, rowFill);
+      canvas.drawString(START_APP_OPTIONS[i].label, 39, ry + 11);
+
+      canvas.drawCircle(182, ry + 10, 5, sel ? COLOR_GREEN : COLOR_SUBTEXT);
+      if (sel) {
+        canvas.fillCircle(182, ry + 10, 3, COLOR_GREEN);
+      }
+    }
+
+    bool canUp   = (editStartAppScroll > 0);
+    bool canDown = (editStartAppScroll < maxStartOff);
+
+    canvas.fillRoundRect(199, 50, 33, 46, 6, COLOR_HEX_FILL);
+    canvas.drawRoundRect(199, 50, 33, 46, 6, canUp ? COLOR_ACCENT : COLOR_HEX_BORDER);
+    canvas.fillTriangle(215, 64, 207, 81, 223, 81, canUp ? COLOR_ACCENT : COLOR_SUBTEXT);
+
+    char saRangeBuf[10];
+    snprintf(saRangeBuf, sizeof(saRangeBuf), "%u/%u",
+             (unsigned)(editStartAppIdx + 1),
+             (unsigned)START_APP_OPT_COUNT);
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
+    canvas.drawString(saRangeBuf, 215, 109);
+
+    canvas.fillRoundRect(199, 122, 33, 46, 6, COLOR_HEX_FILL);
+    canvas.drawRoundRect(199, 122, 33, 46, 6, canDown ? COLOR_ACCENT : COLOR_HEX_BORDER);
+    canvas.fillTriangle(215, 154, 207, 137, 223, 137, canDown ? COLOR_ACCENT : COLOR_SUBTEXT);
+  } else if (settingsView == SETTINGS_VIEW_SOUND) {
+    if (!isEn) {
+      drawUiText(UI_SETTINGS_TITLES[curLang][14], 120, 42, COLOR_TEXT, COLOR_BG, 1, 1, 1);
+    } else {
+      canvas.setTextDatum(middle_center);
+      canvas.setFont(&fonts::Font2);
+      canvas.setTextColor(COLOR_TEXT, COLOR_BG);
+      canvas.drawString(UI_SETTINGS_TITLES[curLang][14], 120, 42);
+    }
+
+    // Row 1: Sound ON / OFF toggle card
+    uint16_t togFill = editSoundEnabled ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL;
+    uint16_t togBd   = editSoundEnabled ? COLOR_GREEN : COLOR_HEX_BORDER;
+    canvas.fillRoundRect(12, 58, 216, 40, 8, togFill);
+    canvas.drawRoundRect(12, 58, 216, 40, 8, togBd);
+
+    canvas.setTextDatum(middle_left);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(COLOR_TEXT, togFill);
+    canvas.drawString("Sound", 22, 78);
+
+    // Toggle switch pill + ON/OFF label
+    uint16_t swBg = editSoundEnabled ? COLOR_GREEN : COLOR_TOPBAR;
+    canvas.fillRoundRect(166, 67, 50, 22, 11, swBg);
+    canvas.drawRoundRect(166, 67, 50, 22, 11, editSoundEnabled ? COLOR_GREEN : COLOR_SUBTEXT);
+    int16_t knobX = editSoundEnabled ? 204 : 178;
+    canvas.fillCircle(knobX, 78, 8, COLOR_TEXT);
+
+    canvas.setTextDatum(middle_right);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(editSoundEnabled ? COLOR_GREEN : COLOR_SUBTEXT, togFill);
+    canvas.drawString(editSoundEnabled ? "ON" : "OFF", 158, 78);
+
+    // Row 2: Volume percentage readout + interactive slider (0..100%)
+    char volBuf[24];
+    snprintf(volBuf, sizeof(volBuf), "Volume: %u%%", (unsigned)editSoundVolume);
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(editSoundEnabled ? COLOR_ACCENT : COLOR_SUBTEXT, COLOR_BG);
+    canvas.drawString(volBuf, 120, 113);
+
+    int16_t trackX = 22;
+    int16_t trackW = 196;
+    int16_t trackY = 136;
+    canvas.fillRoundRect(14, 124, 212, 34, 8, COLOR_HEX_FILL);
+    canvas.drawRoundRect(14, 124, 212, 34, 8, editSoundEnabled ? COLOR_ACCENT : COLOR_HEX_BORDER);
+    canvas.fillRoundRect(trackX, trackY, trackW, 10, 5, COLOR_TOPBAR);
+
+    int16_t fillW = (int16_t)(((int32_t)editSoundVolume * trackW + 50L) / 100L);
+    if (fillW > trackW) fillW = trackW;
+    if (fillW > 0) {
+      canvas.fillRoundRect(trackX, trackY, fillW, 10, 5, editSoundEnabled ? COLOR_GREEN : COLOR_SUBTEXT);
+    }
+    int16_t thumbX = (int16_t)(trackX + fillW);
+    if (thumbX < trackX) thumbX = trackX;
+    if (thumbX > trackX + trackW) thumbX = trackX + trackW;
+    canvas.fillCircle(thumbX, trackY + 5, 9, COLOR_TEXT);
+    canvas.drawCircle(thumbX, trackY + 5, 9, editSoundEnabled ? COLOR_GREEN : COLOR_SUBTEXT);
+  } else if (settingsView == SETTINGS_VIEW_TOUCH_SWIPE) {
+    const char* hdr = UI_SETTINGS_TITLES[curLang][15];
+    if (!isEn) {
+      drawUiText(hdr, 120, 44, COLOR_TEXT, COLOR_BG, 1, 1, 1);
+    } else {
+      canvas.setTextDatum(middle_center);
+      canvas.setFont(&fonts::Font2);
+      canvas.setTextColor(COLOR_TEXT, COLOR_BG);
+      canvas.drawString(hdr, 120, 44);
+    }
+
+    uint16_t cardFill   = editTouchSwipe ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL;
+    uint16_t cardBorder = editTouchSwipe ? COLOR_GREEN : COLOR_HEX_BORDER;
+    canvas.fillRoundRect(12, 64, 216, 48, 8, cardFill);
+    canvas.drawRoundRect(12, 64, 216, 48, 8, cardBorder);
+
+    canvas.setTextDatum(middle_left);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(COLOR_TEXT, cardFill);
+    canvas.drawString("Menu swipe", 22, 88);
+
+    canvas.setTextDatum(middle_right);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(editTouchSwipe ? COLOR_GREEN : COLOR_SUBTEXT, cardFill);
+    canvas.drawString(editTouchSwipe ? "ON" : "OFF", 158, 88);
+
+    uint16_t swBg = editTouchSwipe ? COLOR_GREEN : COLOR_TOPBAR;
+    canvas.fillRoundRect(166, 77, 50, 22, 11, swBg);
+    canvas.drawRoundRect(166, 77, 50, 22, 11, editTouchSwipe ? COLOR_GREEN : COLOR_SUBTEXT);
+    canvas.fillCircle(editTouchSwipe ? 204 : 178, 88, 8, COLOR_TEXT);
+
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextColor(COLOR_SUBTEXT, COLOR_BG);
+    canvas.drawString("Swipe left / right on Main menu", 120, 130);
+    canvas.setTextColor(editTouchSwipe ? COLOR_ACCENT : COLOR_SUBTEXT, COLOR_BG);
+    canvas.drawString("<<  Prev page  |  Next page  >>", 120, 148);
+  } else if (settingsView == SETTINGS_VIEW_MENU_DESIGN) {
+    const char* hdr = UI_SETTINGS_TITLES[curLang][16];
+    if (!isEn) {
+      drawUiText(hdr, 120, 42, COLOR_TEXT, COLOR_BG, 1, 1, 1);
+    } else {
+      canvas.setTextDatum(middle_center);
+      canvas.setFont(&fonts::Font2);
+      canvas.setTextColor(COLOR_TEXT, COLOR_BG);
+      canvas.drawString(hdr, 120, 42);
+    }
+
+    bool isPipBoy = (editMenuDesign == MENU_DESIGN_PIPBOY);
+    uint16_t cardFill   = isPipBoy ? 0x00E1 : COLOR_HEX_FILL;
+    uint16_t cardBorder = isPipBoy ? 0x46EC : COLOR_ACCENT;
+    canvas.fillRoundRect(12, 60, 216, 48, 8, cardFill);
+    canvas.drawRoundRect(12, 60, 216, 48, 8, cardBorder);
+
+    canvas.setTextDatum(middle_left);
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextColor(isPipBoy ? 0x46EC : COLOR_ACCENT, cardFill);
+    canvas.drawString(isPipBoy ? "Pip-Boy" : "Icons", 22, 84);
+
+    // Toggle switch pill between Icons (left) and Pip-Boy (right)
+    canvas.fillRoundRect(160, 73, 56, 22, 11, isPipBoy ? 0x1B87 : COLOR_TOPBAR);
+    canvas.drawRoundRect(160, 73, 56, 22, 11, isPipBoy ? 0x46EC : COLOR_ACCENT);
+    canvas.fillCircle(isPipBoy ? 204 : 172, 84, 8, isPipBoy ? 0x8775 : COLOR_TEXT);
+
+    // Mini visual preview card (y = 116..164)
+    if (isPipBoy) {
+      canvas.fillRoundRect(16, 116, 208, 48, 6, 0x0060);
+      canvas.drawRoundRect(16, 116, 208, 48, 6, 0x46EC);
+      canvas.setFont(&fonts::Font0);
+      canvas.setTextDatum(top_left);
+      canvas.setTextColor(0x8775, 0x0060);
+      canvas.drawString("[1:STAT]  PIP-BOY 3000", 24, 123);
+      canvas.setTextColor(0x46EC, 0x0060);
+      canvas.drawString("> 01. Calendar       [>]", 24, 137);
+      canvas.setTextColor(0x1B87, 0x0060);
+      canvas.drawString("  02. Calc           [>]", 24, 149);
+    } else {
+      canvas.fillRoundRect(16, 116, 208, 48, 6, COLOR_HEX_FILL);
+      canvas.drawRoundRect(16, 116, 208, 48, 6, COLOR_HEX_BORDER);
+      for (int k = 0; k < 3; k++) {
+        int16_t hx = (int16_t)(52 + k * 68);
+        canvas.fillRoundRect(hx - 14, 123, 28, 22, 6, COLOR_HEX_ACTIVE);
+        canvas.drawRoundRect(hx - 14, 123, 28, 22, 6, COLOR_ACCENT);
+      }
+      canvas.setFont(&fonts::Font0);
+      canvas.setTextDatum(middle_center);
+      canvas.setTextColor(COLOR_SUBTEXT, COLOR_HEX_FILL);
+      canvas.drawString("Standard hexagon icon grid", 120, 155);
+    }
+  }
 
   // Shared Cancel (left) and OK (right) buttons for all Settings sub-screens
   canvas.fillRoundRect(10, 178, 104, 44, 8, COLOR_HEX_FILL);
@@ -981,15 +1701,22 @@ void drawSettingsScreen() {
   }
 }
 
-// Handle touch events on SCREEN_SETTINGS (options list + all 12 editing sub-screens)
+// Handle touch events on SCREEN_SETTINGS (options list + all 13 editing sub-screens)
 void handleSettingsScreenTap(int16_t x, int16_t y) {
+  if (settingsView == SETTINGS_VIEW_CLOCK) {
+    handleClockSettingsScreenTap(x, y);
+    return;
+  }
+
   // Top-left X -> return to main menu (reverting unsaved brightness)
   if (x <= 44 && y <= 34) {
     if (settingsView == SETTINGS_VIEW_BRIGHTNESS) {
       tft.setBrightness(getFullBrightnessPwm());
     }
+    isEditingClock = false;
     settingsSliderDragging = false;
     touchSensSliderDragging = false;
+    soundVolSliderDragging = false;
     settingsView = SETTINGS_VIEW_LIST;
     currentScreen = SCREEN_MAIN_MENU;
     renderCurrentScreen();
@@ -1110,6 +1837,45 @@ void handleSettingsScreenTap(int16_t x, int16_t y) {
       if (itemIdx == 11) {
         editCpuFreqMhz = sanitizeCpuFreqMhz(settingCpuFreqMhz);
         settingsView = SETTINGS_VIEW_CPU_FREQ;
+        renderCurrentScreen();
+        return;
+      }
+      if (itemIdx == 12) {
+        isEditingClock = false;
+        clockSyncStatusMsg[0] = '\0';
+        settingsView = SETTINGS_VIEW_CLOCK;
+        renderCurrentScreen();
+        return;
+      }
+      if (itemIdx == 13) {
+        editStartAppIdx = findStartAppOptionIdx(settingStartApp);
+        editStartAppScroll = (editStartAppIdx >= START_APP_VISIBLE_ROWS)
+                               ? (uint8_t)(editStartAppIdx - START_APP_VISIBLE_ROWS + 1)
+                               : 0;
+        if (editStartAppScroll + START_APP_VISIBLE_ROWS > START_APP_OPT_COUNT) {
+          editStartAppScroll = (uint8_t)(START_APP_OPT_COUNT - START_APP_VISIBLE_ROWS);
+        }
+        settingsView = SETTINGS_VIEW_START_APP;
+        renderCurrentScreen();
+        return;
+      }
+      if (itemIdx == 14) {
+        editSoundEnabled = settingSoundEnabled;
+        editSoundVolume  = (settingSoundVolume <= 100) ? settingSoundVolume : SOUND_VOL_DEFAULT_PCT;
+        soundVolSliderDragging = false;
+        settingsView = SETTINGS_VIEW_SOUND;
+        renderCurrentScreen();
+        return;
+      }
+      if (itemIdx == 15) {
+        editTouchSwipe = settingTouchSwipe;
+        settingsView = SETTINGS_VIEW_TOUCH_SWIPE;
+        renderCurrentScreen();
+        return;
+      }
+      if (itemIdx == 16) {
+        editMenuDesign = (settingMenuDesign == MENU_DESIGN_PIPBOY) ? MENU_DESIGN_PIPBOY : MENU_DESIGN_ICONS;
+        settingsView = SETTINGS_VIEW_MENU_DESIGN;
         renderCurrentScreen();
         return;
       }
@@ -1535,6 +2301,144 @@ void handleSettingsScreenTap(int16_t x, int16_t y) {
       settingCpuFreqMhz = sanitizeCpuFreqMhz(editCpuFreqMhz);
       saveWatchSettings();
       applyCpuFrequencySetting();
+      settingsView = SETTINGS_VIEW_LIST;
+      renderCurrentScreen();
+      return;
+    }
+    return;
+  }
+
+  if (settingsView == SETTINGS_VIEW_START_APP) {
+    // Scrollable 5 visible startup application rows at y = 50 + row * 24 (62 total entries)
+    if (x >= 10 && x <= 195 && y >= 50 && y < 170) {
+      uint8_t row = (uint8_t)((y - 50) / 24);
+      uint8_t idx = (uint8_t)(editStartAppScroll + row);
+      if (idx < START_APP_OPT_COUNT) {
+        editStartAppIdx = idx;
+        renderCurrentScreen();
+      }
+      return;
+    }
+    // Right vertical scroll buttons (UP / DOWN)
+    if (x >= 197 && x <= 236 && y >= 48 && y <= 102) {
+      if (editStartAppScroll > 0) {
+        editStartAppScroll--;
+        renderCurrentScreen();
+      }
+      return;
+    }
+    if (x >= 197 && x <= 236 && y >= 116 && y <= 172) {
+      if (editStartAppScroll + START_APP_VISIBLE_ROWS < START_APP_OPT_COUNT) {
+        editStartAppScroll++;
+        renderCurrentScreen();
+      }
+      return;
+    }
+    // Cancel -> discard edits and return to Settings list
+    if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
+      settingsView = SETTINGS_VIEW_LIST;
+      renderCurrentScreen();
+      return;
+    }
+    // OK -> save selected startup application to Flash and return to Settings list
+    if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
+      if (editStartAppIdx < START_APP_OPT_COUNT) {
+        settingStartApp = START_APP_OPTIONS[editStartAppIdx].screenId;
+      } else {
+        settingStartApp = (uint8_t)SCREEN_MAIN_MENU;
+      }
+      saveWatchSettings();
+      settingsView = SETTINGS_VIEW_LIST;
+      renderCurrentScreen();
+      return;
+    }
+    return;
+  }
+
+  if (settingsView == SETTINGS_VIEW_SOUND) {
+    // Sound ON / OFF toggle card
+    if (x >= 12 && x <= 228 && y >= 56 && y <= 102) {
+      editSoundEnabled = !editSoundEnabled;
+      renderCurrentScreen();
+      return;
+    }
+    // Volume slider tap / drag start (0..100%)
+    if (x >= 10 && x <= 230 && y >= 112 && y <= 166) {
+      int32_t pct = ((int32_t)(x - 22) * 100L + 98L) / 196L;
+      if (pct < 0) pct = 0;
+      if (pct > 100) pct = 100;
+      editSoundVolume = (uint8_t)pct;
+      soundVolSliderDragging = true;
+      renderCurrentScreen();
+      return;
+    }
+    // Cancel -> discard edits and return to Settings list
+    if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
+      soundVolSliderDragging = false;
+      settingsView = SETTINGS_VIEW_LIST;
+      renderCurrentScreen();
+      return;
+    }
+    // OK -> save sound settings to Flash NVS and return to Settings list
+    if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
+      soundVolSliderDragging = false;
+      settingSoundEnabled = editSoundEnabled;
+      settingSoundVolume  = (editSoundVolume <= 100) ? editSoundVolume : 100;
+      if (!settingSoundEnabled || settingSoundVolume == 0) {
+        stopGameSfx();
+      }
+      saveWatchSettings();
+      if (settingSoundEnabled && settingSoundVolume > 0) {
+        playGameSfx(SFX_TET_ROTATE);
+      }
+      settingsView = SETTINGS_VIEW_LIST;
+      renderCurrentScreen();
+      return;
+    }
+    return;
+  }
+
+  if (settingsView == SETTINGS_VIEW_TOUCH_SWIPE) {
+    // Toggle Touch swipe ON / OFF
+    if (x >= 12 && x <= 228 && y >= 58 && y <= 120) {
+      editTouchSwipe = !editTouchSwipe;
+      renderCurrentScreen();
+      return;
+    }
+    // Cancel -> return to Settings list without saving
+    if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
+      settingsView = SETTINGS_VIEW_LIST;
+      renderCurrentScreen();
+      return;
+    }
+    // OK -> save Touch swipe setting to Flash NVS and return to Settings list
+    if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
+      settingTouchSwipe = editTouchSwipe;
+      saveWatchSettings();
+      settingsView = SETTINGS_VIEW_LIST;
+      renderCurrentScreen();
+      return;
+    }
+    return;
+  }
+
+  if (settingsView == SETTINGS_VIEW_MENU_DESIGN) {
+    // Toggle Menu design between Icons and Pip-Boy (either toggle card or preview card)
+    if (x >= 12 && x <= 228 && y >= 56 && y <= 166) {
+      editMenuDesign = (editMenuDesign == MENU_DESIGN_PIPBOY) ? MENU_DESIGN_ICONS : MENU_DESIGN_PIPBOY;
+      renderCurrentScreen();
+      return;
+    }
+    // Cancel -> return to Settings list without saving
+    if (x >= 8 && x <= 116 && y >= 174 && y <= 228) {
+      settingsView = SETTINGS_VIEW_LIST;
+      renderCurrentScreen();
+      return;
+    }
+    // OK -> save Menu design setting to Flash NVS and return to Settings list
+    if (x >= 124 && x <= 232 && y >= 174 && y <= 228) {
+      settingMenuDesign = (editMenuDesign == MENU_DESIGN_PIPBOY) ? MENU_DESIGN_PIPBOY : MENU_DESIGN_ICONS;
+      saveWatchSettings();
       settingsView = SETTINGS_VIEW_LIST;
       renderCurrentScreen();
       return;

@@ -307,7 +307,16 @@ enum ScreenState {
   SCREEN_PACMAN          = 57,
   SCREEN_ARKANOID        = 58,
   SCREEN_FLAPPY_BIRD     = 59,
-  SCREEN_SPACE_INVADERS  = 60
+  SCREEN_SPACE_INVADERS  = 60,
+  SCREEN_TEST_WATCH      = 61,
+  SCREEN_WASTELAD        = 62,
+  SCREEN_ATOMIC_COMMAND  = 63,
+  SCREEN_ZETA_INVADERS   = 64,
+  SCREEN_GROGNAK         = 65,
+  SCREEN_AUTOMATRON      = 66,
+  SCREEN_NUKA_TAPPER     = 67,
+  SCREEN_OPENSTREETMAP   = 68,
+  SCREEN_TV_OUT          = 69
 };
 
 // Backlight states
@@ -366,8 +375,8 @@ struct CityMarker {
 // Global state variables
 ScreenState currentScreen  = SCREEN_MAIN_MENU;
 BacklightState blState     = BL_STATE_FULL;
-#define MAIN_MENU_PAGE_COUNT 7
-uint8_t mainMenuPage       = 0;                           // Current main menu page (0..6)
+#define MAIN_MENU_PAGE_COUNT 8
+uint8_t mainMenuPage       = 0;                           // Current main menu page (0..7)
 
 DateTimeRTC rtcTime        = {12, 0, 0, 21, 11, 2026, 6}; // Current time read from RTC
 DateTimeRTC editTime       = {12, 0, 0, 21, 11, 2026, 6}; // Editing buffer
@@ -1373,8 +1382,9 @@ void updateMorseDecoder();
 #define CPU_FREQ_OPT_COUNT       3
 #define LORA_FREQ_DEFAULT_MHZ    868
 #define CPU_FREQ_DEFAULT_MHZ     80
-#define SETTINGS_ITEM_COUNT      12
+#define SETTINGS_ITEM_COUNT      17
 #define SETTINGS_VISIBLE_ROWS    4
+#define SOUND_VOL_DEFAULT_PCT    70
 #define TOUCH_SENS_MIN_VAL       30
 #define TOUCH_SENS_MAX_VAL       80
 #define TOUCH_SENS_DEFAULT_VAL   50
@@ -1411,10 +1421,21 @@ enum UiStyle {
   UI_STYLE_PINK      = 6,
   UI_STYLE_CYAN      = 7,
   UI_STYLE_ORANGE    = 8,
-  UI_STYLE_WHITE_INV = 9
+  UI_STYLE_WHITE_INV = 9,
+  UI_STYLE_MATRIX    = 10,
+  UI_STYLE_METRO     = 11,
+  UI_STYLE_GTA_MIAMI = 12,
+  UI_STYLE_FALLOUT   = 13,
+  UI_STYLE_UMBRELLA  = 14,
+  UI_STYLE_NEW_YEAR  = 15
 };
-#define UI_STYLE_COUNT        10
+#define UI_STYLE_COUNT        16
 #define UI_STYLE_VISIBLE_ROWS 5
+
+enum MenuDesign {
+  MENU_DESIGN_ICONS  = 0,
+  MENU_DESIGN_PIPBOY = 1
+};
 
 enum SettingsView {
   SETTINGS_VIEW_LIST           = 0,
@@ -1429,7 +1450,12 @@ enum SettingsView {
   SETTINGS_VIEW_LANGUAGE       = 9,
   SETTINGS_VIEW_STYLE          = 10,
   SETTINGS_VIEW_LORA_FREQ      = 11,
-  SETTINGS_VIEW_CPU_FREQ       = 12
+  SETTINGS_VIEW_CPU_FREQ       = 12,
+  SETTINGS_VIEW_CLOCK          = 13,
+  SETTINGS_VIEW_START_APP      = 14,
+  SETTINGS_VIEW_SOUND          = 15,
+  SETTINGS_VIEW_TOUCH_SWIPE    = 16,
+  SETTINGS_VIEW_MENU_DESIGN    = 17
 };
 
 Preferences settingsPrefs;
@@ -1452,6 +1478,13 @@ uint8_t settingUiLang             = UI_LANG_EN;           // Interface language 
 uint8_t settingUiStyle            = UI_STYLE_COLOR;       // Interface color style (0..9)
 uint16_t settingLoraFreqMhz       = LORA_FREQ_DEFAULT_MHZ;// LoRa SX1262 band frequency (433/868/915/920 MHz, default 868)
 uint16_t settingCpuFreqMhz        = CPU_FREQ_DEFAULT_MHZ; // ESP32-S3 CPU clock frequency (80/160/240 MHz, default 80)
+uint8_t settingClockFace          = 0;                    // Active Clock watch face (0..6: 7-seg,Analog,Matrix,Metro,GTA,Fallout,Umbrella; NVS)
+uint8_t settingStartApp           = SCREEN_MAIN_MENU;     // Startup application launched on boot (default: Main menu; saved to NVS)
+bool settingSoundEnabled          = true;                 // Master sound effects enable (saved to NVS)
+uint8_t settingSoundVolume        = SOUND_VOL_DEFAULT_PCT;// Master sound volume 0..100% (saved to NVS)
+bool settingTouchSwipe            = false;                // Main menu horizontal swipe left/right navigation (saved to NVS)
+uint8_t settingMenuDesign         = MENU_DESIGN_ICONS;    // Main menu design: 0 = Icons, 1 = Pip-Boy (Fallout) (saved to NVS)
+uint8_t pipBoyMenuScroll          = 0;                    // Vertical list scroll offset in Pip-Boy main menu (0..4)
 bool editWifiEnabled              = true;                 // Temporary Wi-Fi power toggle before OK/Cancel
 bool editWifiAutoConnect          = true;                 // Temporary toggle state before OK/Cancel
 uint8_t editDisplayBrightness     = 94;                   // Temporary brightness before OK/Cancel (5..100%)
@@ -1471,10 +1504,34 @@ uint8_t editUiStyle               = UI_STYLE_COLOR;       // Temporary interface
 uint8_t editUiStyleScroll         = 0;                    // Scroll offset (0..5) for 10-item Interface style list
 uint16_t editLoraFreqMhz          = LORA_FREQ_DEFAULT_MHZ;// Temporary LoRa frequency before OK/Cancel
 uint16_t editCpuFreqMhz           = CPU_FREQ_DEFAULT_MHZ; // Temporary CPU frequency before OK/Cancel
-uint8_t uiStyleLutHi[256];                                // Precomputed big-endian RGB565 high byte LUT for monochrome styles
-uint8_t uiStyleLutLo[256];                                // Precomputed big-endian RGB565 low byte LUT for monochrome styles
+uint8_t editStartAppIdx           = 0;                    // Temporary startup app index before OK/Cancel
+uint8_t editStartAppScroll        = 0;                    // Scroll offset for Start application list
+bool editSoundEnabled             = true;                 // Temporary sound ON/OFF toggle before OK/Cancel
+uint8_t editSoundVolume           = SOUND_VOL_DEFAULT_PCT;// Temporary sound volume (0..100%) before OK/Cancel
+bool editTouchSwipe               = false;                // Temporary touch swipe toggle before OK/Cancel
+uint8_t editMenuDesign            = MENU_DESIGN_ICONS;    // Temporary menu design mode before OK/Cancel
+bool mainMenuSwipeTracking        = false;                // True while tracking a possible horizontal swipe on Main Menu
+int16_t mainMenuSwipeStartX       = -1;                   // Swipe start X on Main Menu
+int16_t mainMenuSwipeStartY       = -1;                   // Swipe start Y on Main Menu
+int16_t mainMenuSwipeLastX        = -1;                   // Swipe last X on Main Menu
+int16_t mainMenuSwipeLastY        = -1;                   // Swipe last Y on Main Menu
+int16_t mainMenuSwipeOffsetX      = 0;                    // Current horizontal slide offset (-239..+239) during drag/anim
+bool mainMenuSwipeDragging        = false;                // True once drag exceeds deadzone and slides pages live
+bool mainMenuSwipeAnimActive      = false;                // True while smooth ease-out page swipe animation is running
+uint8_t mainMenuSwipeAnimFromPage = 0;                    // Outgoing page during smooth swipe animation
+uint8_t mainMenuSwipeAnimToPage   = 0;                    // Target page committed when smooth swipe animation ends
+int16_t mainMenuSwipeAnimStartOff = 0;                    // Initial offsetX of smooth swipe animation
+int16_t mainMenuSwipeAnimTargetOff = 0;                   // Target offsetX (-240, 0, or +240) of smooth swipe animation
+uint32_t mainMenuSwipeAnimStartMs = 0;                    // Timestamp when smooth swipe animation began
+uint32_t mainMenuSwipeLastDrawMs  = 0;                    // Throttle live drag/anim redraws (~60 FPS)
+#define MAIN_MENU_SWIPE_MIN_DX        34                  // Minimum horizontal travel (px) to flip Main Menu page
+#define MAIN_MENU_SWIPE_DRAG_DEADZONE 6                   // Horizontal movement (px) before live page slide begins
+#define MAIN_MENU_SWIPE_ANIM_MS       220UL               // Smooth cubic ease-out swipe transition duration (ms)
+uint8_t uiStyleLutHi[256];                                // Precomputed big-endian RGB565 high byte LUT for monochrome/theme styles
+uint8_t uiStyleLutLo[256];                                // Precomputed big-endian RGB565 low byte LUT for monochrome/theme styles
 bool settingsSliderDragging       = false;                // Brightness slider drag flag
 bool touchSensSliderDragging      = false;                // Touch sensitivity slider drag flag
+bool soundVolSliderDragging       = false;                // Sound volume slider drag flag
 bool touchVibActive               = false;                // Active haptic pulse flag
 uint32_t touchVibEndMs            = 0;                    // End timestamp of short haptic pulse
 bool displaySleeping              = false;                // True while ST7789V display controller is in sleep mode
@@ -1499,6 +1556,88 @@ void applyAxp2101PowerSettings();
 void applyAxp2101LightSleepRails();
 void setSpeakerAmpPower(bool enable);
 void updateSpeakerAmpPower();
+enum GameSfxId : uint8_t {
+  SFX_NONE           = 0,
+  SFX_PAC_DOT        = 1,
+  SFX_PAC_POWER      = 2,
+  SFX_PAC_GHOST      = 3,
+  SFX_PAC_DEATH      = 4,
+  SFX_PAC_WIN        = 5,
+  SFX_ARK_PADDLE     = 6,
+  SFX_ARK_WALL       = 7,
+  SFX_ARK_BRICK      = 8,
+  SFX_ARK_POWERUP    = 9,
+  SFX_ARK_LIFE_LOST  = 10,
+  SFX_ARK_WIN        = 11,
+  SFX_FLP_FLAP       = 12,
+  SFX_FLP_SCORE      = 13,
+  SFX_FLP_HIT        = 14,
+  SFX_INV_SHOOT      = 15,
+  SFX_INV_HIT        = 16,
+  SFX_INV_UFO        = 17,
+  SFX_INV_MARCH      = 18,
+  SFX_INV_PLAYER_HIT = 19,
+  SFX_INV_WIN        = 20,
+  SFX_TET_MOVE       = 21,
+  SFX_TET_ROTATE     = 22,
+  SFX_TET_DROP       = 23,
+  SFX_TET_LINE       = 24,
+  SFX_TET_TETRIS     = 25,
+  SFX_TET_GAMEOVER   = 26,
+  SFX_CHESS_SELECT   = 27,
+  SFX_CHESS_MOVE     = 28,
+  SFX_CHESS_CAPTURE  = 29,
+  SFX_CHESS_CHECK    = 30,
+  SFX_CHESS_CASTLE   = 31,
+  SFX_CHESS_PROMO    = 32,
+  SFX_CHESS_WIN      = 33,
+  SFX_CHESS_LOSE     = 34,
+  SFX_CHK_MOVE       = 35,
+  SFX_CHK_CAPTURE    = 36,
+  SFX_CHK_KING       = 37,
+  SFX_CHK_WIN        = 38,
+  SFX_CHK_LOSE       = 39,
+  SFX_WST_STEP       = 40,
+  SFX_WST_ATTACK     = 41,
+  SFX_WST_HIT        = 42,
+  SFX_WST_LOOT       = 43,
+  SFX_WST_LEVELUP    = 44,
+  SFX_WST_GAMEOVER   = 45,
+  SFX_ATC_FIRE       = 46,
+  SFX_ATC_EXPLODE    = 47,
+  SFX_ATC_CITY_HIT   = 48,
+  SFX_ATC_WAVE       = 49,
+  SFX_ATC_GAMEOVER   = 50,
+  SFX_ZET_SHOOT      = 51,
+  SFX_ZET_HIT        = 52,
+  SFX_ZET_UFO        = 53,
+  SFX_ZET_PLAYER_HIT = 54,
+  SFX_ZET_WAVE       = 55,
+  SFX_ZET_GAMEOVER   = 56,
+  SFX_GRG_STEP       = 57,
+  SFX_GRG_ATTACK     = 58,
+  SFX_GRG_HIT        = 59,
+  SFX_GRG_LOOT       = 60,
+  SFX_GRG_LEVELUP    = 61,
+  SFX_GRG_GAMEOVER   = 62,
+  SFX_AUT_SHOOT      = 63,
+  SFX_AUT_HIT        = 64,
+  SFX_AUT_RESCUE     = 65,
+  SFX_AUT_PLAYER_HIT = 66,
+  SFX_AUT_WAVE       = 67,
+  SFX_AUT_GAMEOVER   = 68,
+  SFX_NUK_POUR       = 69,
+  SFX_NUK_SERVE      = 70,
+  SFX_NUK_CATCH      = 71,
+  SFX_NUK_TIP        = 72,
+  SFX_NUK_MISS       = 73,
+  SFX_NUK_WAVE       = 74,
+  SFX_NUK_GAMEOVER   = 75,
+  SFX_COUNT          = 76
+};
+volatile bool gameSfxPlaying = false;
+void playGameSfx(GameSfxId id);
+void stopGameSfx();
 void resetGpsUbxState();
 void applyGpsUartState();
 void syncBma423HardwareSteps();
@@ -2171,7 +2310,7 @@ const char* MENU_LABELS_PAGE3[9] = {
 const char* MENU_LABELS_PAGE4[9] = {
   "Alarm", "Stopwatch", "Timer",
   "Flashlight", "SOS signal", "Morse code",
-  "Tetris", "Paint", "Accel. spectrometer"
+  "Test watch", "Paint", "Accel. spectrometer"
 };
 
 // 9 item labels for main menu page 5 (Bluetooth HID, reference tables, calculators, Wi-Fi SDR)
@@ -2188,10 +2327,17 @@ const char* MENU_LABELS_PAGE6[9] = {
   "DTMF decoder", "Morze decoder", "Standard Model"
 };
 
-// 9 item labels for main menu page 7 (Chess, Checkers, Pac-Man, Arkanoid, Flappy Bird, Space Invaders)
+// 9 item labels for main menu page 7 (Chess, Checkers, Pac-Man, Arkanoid, Flappy Bird, Space Invaders, Tetris, Wastelad, Atomic Command)
 const char* MENU_LABELS_PAGE7[9] = {
   "Chess", "Checkers", "Pac-Man",
   "Arkanoid", "Flappy Bird", "Space Invaders",
+  "Tetris", "Wastelad", "Atomic Command"
+};
+
+// 9 item labels for main menu page 8 (Zeta Invaders, Grognak & the Ruby Ruins, Automatron, Nuka Tapper, OpenStreetMap, TV Out)
+const char* MENU_LABELS_PAGE8[9] = {
+  "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron",
+  "Nuka Tapper", "OpenStreetMap", "TV Out",
   "", "", ""
 };
 
@@ -2214,7 +2360,7 @@ const char* MENU_LABELS_PAGE3_RU[9] = {
 const char* MENU_LABELS_PAGE4_RU[9] = {
   "\xC1\xF3\xE4\xE8\xEB\xFC\xED\xE8\xEA", "\xD1\xE5\xEA\xF3\xED\xE4\xEE\xEC\xE5\xF0", "\xD2\xE0\xE9\xEC\xE5\xF0",
   "\xD4\xEE\xED\xE0\xF0\xE8\xEA", "\xD1\xE8\xE3\xED\xE0\xEB SOS", "\xC0\xE7\xE1\xF3\xEA\xE0 \xCC\xEE\xF0\xE7\xE5",
-  "\xD2\xE5\xF2\xF0\xE8\xF1", "\xD0\xE8\xF1\xEE\xE2\xE0\xED\xE8\xE5", "\xD1\xEF\xE5\xEA\xF2\xF0 \xE0\xEA\xF1."
+  "\xD2\xE5\xF1\xF2 \xF7\xE0\xF1\xEE\xE2", "\xD0\xE8\xF1\xEE\xE2\xE0\xED\xE8\xE5", "\xD1\xEF\xE5\xEA\xF2\xF0 \xE0\xEA\xF1."
 };
 const char* MENU_LABELS_PAGE5_RU[9] = {
   "BT \xEA\xEB\xE0\xE2.", "BT \xEC\xFB\xF8\xFC", "BT \xEF\xF0\xE5\xE7\xE5\xED\xF2.",
@@ -2229,6 +2375,11 @@ const char* MENU_LABELS_PAGE6_RU[9] = {
 const char* MENU_LABELS_PAGE7_RU[9] = {
   "\xD8\xE0\xF5\xEC\xE0\xF2\xFB", "\xD8\xE0\xF8\xEA\xE8", "\xCF\xE0\xEA\xEC\xE0\xED",
   "\xC0\xF0\xEA\xE0\xED\xEE\xE8\xE4", "Flappy Bird", "Space Invaders",
+  "\xD2\xE5\xF2\xF0\xE8\xF1", "Wastelad", "Atomic Command"
+};
+const char* MENU_LABELS_PAGE8_RU[9] = {
+  "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron",
+  "Nuka Tapper", "OpenStreetMap", "TV Out",
   "", "", ""
 };
 
@@ -2605,17 +2756,19 @@ const UiLatinExtGlyph5x8 UI_LATIN_EXT_5X8[UI_LATIN_EXT_COUNT] PROGMEM = {
 const char* MENU_LABELS_ZH[9] = { "\xE6\x97\xA5\xE5\x8E\x86", "\xE8\xAE\xA1\xE7\xAE\x97\xE5\x99\xA8", "\xE6\x97\xB6\xE9\x92\x9F", "GPS", "\xE7\xBA\xA2\xE5\xA4\x96\xE9\x81\xA5\xE6\x8E\xA7", "\xE8\xAE\xA1\xE6\xAD\xA5\xE5\x99\xA8", "\xE5\x80\xBE\xE8\xA7\x92\xE4\xBB\xAA", "\xE5\x9C\xB0\xE7\x90\x83/\xE5\x8D\xAB\xE6\x98\x9F", "\xE8\xAE\xBE\xE7\xBD\xAE" };
 const char* MENU_LABELS_PAGE2_ZH[9] = { "Wi-Fi\xE8\xBF\x9E\xE6\x8E\xA5", "Wi-Fi\xE5\x88\x97\xE8\xA1\xA8", "Wi-Fi\xE5\x88\x86\xE6\x9E\x90", "Wi-Fi\xE4\xBF\xA1\xE6\x81\xAF", "Wi-Fi\xE5\xB9\xB2\xE6\x89\xB0", "\xE4\xB8\xBB\xE6\x9C\xBA\xE6\x89\xAB\xE6\x8F\x8F", "\xE8\x93\x9D\xE7\x89\x99\xE6\x89\xAB\xE6\x8F\x8F", "\xE9\x9F\xB3\xE9\xA2\x91\xE9\xA2\x91\xE8\xB0\xB1", "\xE4\xBF\xA1\xE5\x8F\xB7\xE5\x8F\x91\xE7\x94\x9F" };
 const char* MENU_LABELS_PAGE3_ZH[9] = { "ASCII\xE8\xA1\xA8", "\xE5\x85\x83\xE7\xB4\xA0\xE5\x91\xA8\xE6\x9C\x9F", "\xE9\xA3\x9F\xE5\x93\x81\xE6\xB7\xBB\xE5\x8A\xA0", "\xE6\xB8\xA9\xE5\xBA\xA6\xE4\xBC\xA0\xE6\x84\x9F", "\xE5\x8A\xA0\xE9\x80\x9F\xE5\xBA\xA6\xE8\xAE\xA1", "\xE5\xA4\xAA\xE9\x98\xB3\xE6\xB4\xBB\xE5\x8A\xA8", "\xE5\xA4\xA9\xE6\xB0\x94", "\xE7\xB3\xBB\xE7\xBB\x9F\xE4\xBF\xA1\xE6\x81\xAF", "\xE5\x85\xB3\xE4\xBA\x8E" };
-const char* MENU_LABELS_PAGE4_ZH[9] = { "\xE9\x97\xB9\xE9\x92\x9F", "\xE7\xA7\x92\xE8\xA1\xA8", "\xE5\x80\x92\xE8\xAE\xA1\xE6\x97\xB6", "\xE6\x89\x8B\xE7\x94\xB5\xE7\xAD\x92", "SOS\xE6\xB1\x82\xE6\x95\x91", "\xE6\x91\xA9\xE6\x96\xAF\xE7\x94\xB5\xE7\xA0\x81", "\xE4\xBF\x84\xE7\xBD\x97\xE6\x96\xAF\xE6\x96\xB9\xE5\x9D\x97", "\xE7\x94\xBB\xE6\x9D\xBF", "\xE6\x8C\xAF\xE5\x8A\xA8\xE9\xA2\x91\xE8\xB0\xB1" };
+const char* MENU_LABELS_PAGE4_ZH[9] = { "\xE9\x97\xB9\xE9\x92\x9F", "\xE7\xA7\x92\xE8\xA1\xA8", "\xE5\x80\x92\xE8\xAE\xA1\xE6\x97\xB6", "\xE6\x89\x8B\xE7\x94\xB5\xE7\xAD\x92", "SOS\xE6\xB1\x82\xE6\x95\x91", "\xE6\x91\xA9\xE6\x96\xAF\xE7\x94\xB5\xE7\xA0\x81", "Test watch", "\xE7\x94\xBB\xE6\x9D\xBF", "\xE6\x8C\xAF\xE5\x8A\xA8\xE9\xA2\x91\xE8\xB0\xB1" };
 const char* MENU_LABELS_PAGE5_ZH[9] = { "\xE8\x93\x9D\xE7\x89\x99\xE9\x94\xAE\xE7\x9B\x98", "\xE8\x93\x9D\xE7\x89\x99\xE9\xBC\xA0\xE6\xA0\x87", "\xE6\xBC\x94\xE7\xA4\xBA\xE9\x81\xA5\xE6\x8E\xA7", "\xE9\xA2\x9C\xE8\x89\xB2\xE8\xA1\xA8", "\xE7\x94\xB5\xE9\x98\xBB\xE8\x89\xB2\xE7\x8E\xAF", "\xE5\x88\x86\xE5\x8E\x8B\xE8\xAE\xA1\xE7\xAE\x97", "\xE9\x9F\xB3\xE7\xAC\xA6\xE8\xA1\xA8", "\xE8\xB5\xB0\xE7\xBA\xBF\xE5\xAE\xBD\xE5\xBA\xA6", "Wi-Fi SDR" };
 const char* MENU_LABELS_PAGE6_ZH[9] = { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" };
-const char* MENU_LABELS_PAGE7_ZH[9] = { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" };
+const char* MENU_LABELS_PAGE7_ZH[9] = { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xE4\xBF\x84\xE7\xBD\x97\xE6\x96\xAF\xE6\x96\xB9\xE5\x9D\x97", "Wastelad", "Atomic Command" };
+const char* MENU_LABELS_PAGE8_ZH[9] = { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" };
 const char* MENU_LABELS_AR[9] = { "\xEF\xBB\xA2\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBB\x98\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBA\x92\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xA3", "\xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\x9F\xEF\xBA\x8D", "GPS", "IR \xEF\xBA\x95\xEF\xBB\xAE\xEF\xBB\xA4\xEF\xBB\xB3\xEF\xBA\xAD", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBB\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBB\xB9\xEF\xBA\x8D" };
 const char* MENU_LABELS_PAGE2_AR[9] = { "Wi-Fi \xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBA\xBC\xEF\xBA\x97\xEF\xBA\x8D", "Wi-Fi \xEF\xBA\x94\xEF\xBB\xA4\xEF\xBA\x8B\xEF\xBA\x8E\xEF\xBB\x97", "Wi-Fi \xEF\xBB\x9E\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\xA4\xEF\xBA\x97", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAE\xEF\xBB\xA0\xEF\xBB\x8C\xEF\xBB\xA3", "\xEF\xBA\xB6\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBA\xB8\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x9C\xEF\xBA\x92\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBA\xEF\xBA\xA4\xEF\xBB\x93", "BT \xEF\xBA\xBA\xEF\xBA\xA4\xEF\xBB\x93", "\xEF\xBA\x95\xEF\xBB\xAE\xEF\xBA\xBC\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83", "\xEF\xBA\x95\xEF\xBB\xAE\xEF\xBA\xBB \xEF\xBA\xAA\xEF\xBB\x9F\xEF\xBB\xAE\xEF\xBB\xA3" };
 const char* MENU_LABELS_PAGE3_AR[9] = { "ASCII \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\xAE\xEF\xBA\xBB\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\x8C\xEF\xBB\x9F\xEF\xBA\x8D", "E \xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\x93\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBA\x87", "\xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAE\xEF\xBA\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x89\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\x98\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA1\xEF\xBA\x8E\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x9D\xEF\xBB\xAE\xEF\xBA\xA3" };
-const char* MENU_LABELS_PAGE4_AR[9] = { "\xEF\xBB\xAA\xEF\xBA\x92\xEF\xBB\xA8\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x91\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBA\x87 \xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB3", "\xEF\xBA\x96\xEF\xBB\x97\xEF\xBA\x86\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xA1\xEF\xBA\x8E\xEF\xBA\x92\xEF\xBA\xBC\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "SOS \xEF\xBA\x80\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\xA7", "\xEF\xBA\xB1\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA3", "\xEF\xBA\xB2\xEF\xBB\xB3\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "\xEF\xBB\xA2\xEF\xBA\xB3\xEF\xBA\xAE\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBB\xBB\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83" };
+const char* MENU_LABELS_PAGE4_AR[9] = { "\xEF\xBB\xAA\xEF\xBA\x92\xEF\xBB\xA8\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x91\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBA\x87 \xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB3", "\xEF\xBA\x96\xEF\xBB\x97\xEF\xBA\x86\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xA1\xEF\xBA\x8E\xEF\xBA\x92\xEF\xBA\xBC\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "SOS \xEF\xBA\x80\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\xA7", "\xEF\xBA\xB1\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA3", "Test watch", "\xEF\xBB\xA2\xEF\xBA\xB3\xEF\xBA\xAE\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBB\xBB\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83" };
 const char* MENU_LABELS_PAGE5_AR[9] = { "BT \xEF\xBA\x94\xEF\xBA\xA3\xEF\xBB\xAE\xEF\xBB\x9F", "BT \xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x84\xEF\xBB\x93", "BT \xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\x8B", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAA\xEF\xBB\xAC\xEF\xBA\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\xA2\xEF\xBA\xB4\xEF\xBB\x98\xEF\xBB\xA3", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBA\x97\xEF\xBB\xAE\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBD\xEF\xBA\xAE\xEF\xBB\x8B", "Wi-Fi SDR" };
 const char* MENU_LABELS_PAGE6_AR[9] = { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" };
-const char* MENU_LABELS_PAGE7_AR[9] = { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" };
+const char* MENU_LABELS_PAGE7_AR[9] = { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xEF\xBA\xB2\xEF\xBB\xB3\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "Wastelad", "Atomic Command" };
+const char* MENU_LABELS_PAGE8_AR[9] = { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" };
 const char* SETTINGS_TITLES_ZH[10] = { "Wi-Fi \xE7\x94\xB5\xE6\xBA\x90", "\xE5\xB1\x8F\xE5\xB9\x95\xE4\xBA\xAE\xE5\xBA\xA6", "\xE8\x83\x8C\xE5\x85\x89\xE6\x97\xB6\xE9\x97\xB4", "\xE8\xA7\xA6\xE6\x8E\xA7\xE6\x8C\xAF\xE5\x8A\xA8", "\xE8\xA7\xA6\xE6\x8E\xA7\xE7\x81\xB5\xE6\x95\x8F\xE5\xBA\xA6", "\xE5\x85\x85\xE7\x94\xB5\xE7\x94\xB5\xE6\xB5\x81", "\xE6\xA8\xA1\xE5\x9D\x97\xE7\x94\xB5\xE6\xBA\x90", "\xE5\x94\xA4\xE9\x86\x92\xE6\x9D\xA1\xE4\xBB\xB6", "\xE7\x95\x8C\xE9\x9D\xA2\xE8\xAF\xAD\xE8\xA8\x80", "\xE7\x95\x8C\xE9\x9D\xA2\xE9\xA3\x8E\xE6\xA0\xBC" };
 const char* SETTINGS_TITLES_AR[10] = { "Wi-Fi \xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x83", "\xEF\xBA\x94\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x89\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xB3", "\xEF\xBA\x93\xEF\xBA\x80\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBA\x93\xEF\xBA\xAA\xEF\xBB\xA3", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3", "\xEF\xBB\xA6\xEF\xBA\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xB4\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBA\x87", "\xEF\xBB\x85\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBB\x81\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xBA\xB7", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\x90\xEF\xBB\x9F", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x82\xEF\xBB\xA4\xEF\xBB\xA7" };
 const char* LANG_NAMES_EN[UI_LANG_COUNT] = { "English", "Russian", "Chinese (Simp.)", "Arabic", "Persian", "Hebrew", "French", "German", "Italian", "Spanish", "Polish" };
@@ -2626,120 +2779,131 @@ const char* STYLE_NAMES_AR[10] = { "\xEF\xBB\xA5\xEF\xBB\xAE\xEF\xBB\xA0\xEF\xBB
 
 const char* UI_LANG_CODES[UI_LANG_COUNT] = {"EN", "RU", "ZH", "AR", "FA", "HE", "FR", "DE", "IT", "ES", "PL"};
 
-const char* UI_MENU_LABELS[UI_LANG_COUNT][7][9] = {
+const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
   { // EN
     { "Calendar", "Calc", "Clock", "GPS", "IR remote", "Step counter", "Inclinometer", "Earth/Sat", "Settings" },
     { "Wi-Fi conn", "Wi-Fi list", "Wi-Fi anal", "Wi-Fi info", "Wi-Fi jam", "Hosts scan", "BT scan", "Audio spec", "Audio gen" },
     { "ASCII tab", "Elements", "E-additives", "Temp sens", "Accel", "Sun act", "Weather", "System info", "About" },
-    { "Alarm", "Stopwatch", "Timer", "Flashlight", "SOS signal", "Morse code", "Tetris", "Paint", "Acc spec" },
+    { "Alarm", "Stopwatch", "Timer", "Flashlight", "SOS signal", "Morse code", "Test watch", "Paint", "Acc spec" },
     { "BT keyb", "BT mouse", "BT pres", "Color tab", "Resistors", "Volt div", "Note chart", "PCB trace", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC photo", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" },
-    { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
   { // RU
     { "\xCA\xE0\xEB\xE5\xED\xE4\xE0\xF0\xFC", "\xCA\xE0\xEB\xFC\xEA.", "\xD7\xE0\xF1\xFB", "GPS", "\xC8\xCA \xEF\xF3\xEB\xFC\xF2", "\xD8\xE0\xE3\xEE\xEC\xE5\xF0", "\xD3\xEA\xEB\xEE\xED\xEE\xEC\xE5\xF0", "\xC7\xE5\xEC\xEB\xFF / \xD1\xEF\xF3\xF2\xED.", "\xCD\xE0\xF1\xF2\xF0\xEE\xE9\xEA\xE8" },
     { "Wi-Fi \xEF\xEE\xE4\xEA\xEB.", "Wi-Fi \xF1\xEF\xE8\xF1\xEE\xEA", "Wi-Fi \xE0\xED\xE0\xEB\xE8\xE7", "Wi-Fi \xE8\xED\xF4\xEE", "Wi-Fi \xEF\xEE\xEC\xE5\xF5\xE8", "\xD1\xEA\xE0\xED \xF5\xEE\xF1\xF2\xEE\xE2", "BT \xF1\xEA\xE0\xED", "\xC7\xE2\xF3\xEA \xF1\xEF\xE5\xEA\xF2\xF0", "\xC7\xE2\xF3\xEA \xE3\xE5\xED\xE5\xF0." },
     { "\xD2\xE0\xE1\xEB. ASCII", "\xCC\xE5\xED\xE4\xE5\xEB\xE5\xE5\xE2", "\xC5-\xE4\xEE\xE1\xE0\xE2\xEA\xE8", "\xC4\xE0\xF2\xF7\xE8\xEA \xF2\xE5\xEC\xEF.", "\xC0\xEA\xF1\xE5\xEB\xE5\xF0\xEE\xEC.", "\xD1\xEE\xEB\xED\xF6\xE5 \xE0\xEA\xF2.", "\xCF\xEE\xE3\xEE\xE4\xE0", "\xD1\xE8\xF1\xF2\xE5\xEC\xE0", "\xCE \xEF\xF0\xEE\xF8\xE8\xE2\xEA\xE5" },
-    { "\xC1\xF3\xE4\xE8\xEB\xFC\xED\xE8\xEA", "\xD1\xE5\xEA\xF3\xED\xE4\xEE\xEC\xE5\xF0", "\xD2\xE0\xE9\xEC\xE5\xF0", "\xD4\xEE\xED\xE0\xF0\xE8\xEA", "\xD1\xE8\xE3\xED\xE0\xEB SOS", "\xC0\xE7\xE1\xF3\xEA\xE0 \xCC\xEE\xF0\xE7\xE5", "\xD2\xE5\xF2\xF0\xE8\xF1", "\xD0\xE8\xF1\xEE\xE2\xE0\xED\xE8\xE5", "\xD1\xEF\xE5\xEA\xF2\xF0 \xE0\xEA\xF1." },
+    { "\xC1\xF3\xE4\xE8\xEB\xFC\xED\xE8\xEA", "\xD1\xE5\xEA\xF3\xED\xE4\xEE\xEC\xE5\xF0", "\xD2\xE0\xE9\xEC\xE5\xF0", "\xD4\xEE\xED\xE0\xF0\xE8\xEA", "\xD1\xE8\xE3\xED\xE0\xEB SOS", "\xC0\xE7\xE1\xF3\xEA\xE0 \xCC\xEE\xF0\xE7\xE5", "\xD2\xE5\xF1\xF2 \xF7\xE0\xF1\xEE\xE2", "\xD0\xE8\xF1\xEE\xE2\xE0\xED\xE8\xE5", "\xD1\xEF\xE5\xEA\xF2\xF0 \xE0\xEA\xF1." },
     { "BT \xEA\xEB\xE0\xE2.", "BT \xEC\xFB\xF8\xFC", "BT \xEF\xF0\xE5\xE7\xE5\xED\xF2.", "\xD2\xE0\xE1\xEB. \xF6\xE2\xE5\xF2\xEE\xE2", "\xD0\xE5\xE7\xE8\xF1\xF2\xEE\xF0\xFB", "\xC4\xE5\xEB\xE8\xF2\xE5\xEB\xFC U", "\xD2\xE0\xE1\xEB. \xED\xEE\xF2", "\xD8\xE8\xF0\xE8\xED\xE0 \xE4\xEE\xF0.", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC \xF4\xEE\xF2\xEE", "GPS SDR", "Lora SDR", "DTMF \xF2\xE0\xE1\xEB.", "DTMF \xE4\xE5\xEA\xEE\xE4.", "\xCC\xEE\xF0\xE7\xE5 \xE4\xE5\xEA.", "\xD1\xF2\xE0\xED\xE4. \xEC\xEE\xE4\xE5\xEB\xFC" },
-    { "\xD8\xE0\xF5\xEC\xE0\xF2\xFB", "\xD8\xE0\xF8\xEA\xE8", "\xCF\xE0\xEA\xEC\xE0\xED", "\xC0\xF0\xEA\xE0\xED\xEE\xE8\xE4", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "\xD8\xE0\xF5\xEC\xE0\xF2\xFB", "\xD8\xE0\xF8\xEA\xE8", "\xCF\xE0\xEA\xEC\xE0\xED", "\xC0\xF0\xEA\xE0\xED\xEE\xE8\xE4", "Flappy Bird", "Space Invaders", "\xD2\xE5\xF2\xF0\xE8\xF1", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
   { // ZH
     { "\xE6\x97\xA5\xE5\x8E\x86", "\xE8\xAE\xA1\xE7\xAE\x97\xE5\x99\xA8", "\xE6\x97\xB6\xE9\x92\x9F", "GPS", "\xE7\xBA\xA2\xE5\xA4\x96\xE9\x81\xA5\xE6\x8E\xA7", "\xE8\xAE\xA1\xE6\xAD\xA5\xE5\x99\xA8", "\xE5\x80\xBE\xE8\xA7\x92\xE4\xBB\xAA", "\xE5\x9C\xB0\xE7\x90\x83/\xE5\x8D\xAB\xE6\x98\x9F", "\xE8\xAE\xBE\xE7\xBD\xAE" },
     { "Wi-Fi\xE8\xBF\x9E\xE6\x8E\xA5", "Wi-Fi\xE5\x88\x97\xE8\xA1\xA8", "Wi-Fi\xE5\x88\x86\xE6\x9E\x90", "Wi-Fi\xE4\xBF\xA1\xE6\x81\xAF", "Wi-Fi\xE5\xB9\xB2\xE6\x89\xB0", "\xE4\xB8\xBB\xE6\x9C\xBA\xE6\x89\xAB\xE6\x8F\x8F", "\xE8\x93\x9D\xE7\x89\x99\xE6\x89\xAB\xE6\x8F\x8F", "\xE9\x9F\xB3\xE9\xA2\x91\xE9\xA2\x91\xE8\xB0\xB1", "\xE4\xBF\xA1\xE5\x8F\xB7\xE5\x8F\x91\xE7\x94\x9F" },
     { "ASCII\xE8\xA1\xA8", "\xE5\x85\x83\xE7\xB4\xA0\xE5\x91\xA8\xE6\x9C\x9F", "\xE9\xA3\x9F\xE5\x93\x81\xE6\xB7\xBB\xE5\x8A\xA0", "\xE6\xB8\xA9\xE5\xBA\xA6\xE4\xBC\xA0\xE6\x84\x9F", "\xE5\x8A\xA0\xE9\x80\x9F\xE5\xBA\xA6\xE8\xAE\xA1", "\xE5\xA4\xAA\xE9\x98\xB3\xE6\xB4\xBB\xE5\x8A\xA8", "\xE5\xA4\xA9\xE6\xB0\x94", "\xE7\xB3\xBB\xE7\xBB\x9F\xE4\xBF\xA1\xE6\x81\xAF", "\xE5\x85\xB3\xE4\xBA\x8E" },
-    { "\xE9\x97\xB9\xE9\x92\x9F", "\xE7\xA7\x92\xE8\xA1\xA8", "\xE5\x80\x92\xE8\xAE\xA1\xE6\x97\xB6", "\xE6\x89\x8B\xE7\x94\xB5\xE7\xAD\x92", "SOS\xE6\xB1\x82\xE6\x95\x91", "\xE6\x91\xA9\xE6\x96\xAF\xE7\x94\xB5\xE7\xA0\x81", "\xE4\xBF\x84\xE7\xBD\x97\xE6\x96\xAF\xE6\x96\xB9\xE5\x9D\x97", "\xE7\x94\xBB\xE6\x9D\xBF", "\xE6\x8C\xAF\xE5\x8A\xA8\xE9\xA2\x91\xE8\xB0\xB1" },
+    { "\xE9\x97\xB9\xE9\x92\x9F", "\xE7\xA7\x92\xE8\xA1\xA8", "\xE5\x80\x92\xE8\xAE\xA1\xE6\x97\xB6", "\xE6\x89\x8B\xE7\x94\xB5\xE7\xAD\x92", "SOS\xE6\xB1\x82\xE6\x95\x91", "\xE6\x91\xA9\xE6\x96\xAF\xE7\x94\xB5\xE7\xA0\x81", "Test watch", "\xE7\x94\xBB\xE6\x9D\xBF", "\xE6\x8C\xAF\xE5\x8A\xA8\xE9\xA2\x91\xE8\xB0\xB1" },
     { "\xE8\x93\x9D\xE7\x89\x99\xE9\x94\xAE\xE7\x9B\x98", "\xE8\x93\x9D\xE7\x89\x99\xE9\xBC\xA0\xE6\xA0\x87", "\xE6\xBC\x94\xE7\xA4\xBA\xE9\x81\xA5\xE6\x8E\xA7", "\xE9\xA2\x9C\xE8\x89\xB2\xE8\xA1\xA8", "\xE7\x94\xB5\xE9\x98\xBB\xE8\x89\xB2\xE7\x8E\xAF", "\xE5\x88\x86\xE5\x8E\x8B\xE8\xAE\xA1\xE7\xAE\x97", "\xE9\x9F\xB3\xE7\xAC\xA6\xE8\xA1\xA8", "\xE8\xB5\xB0\xE7\xBA\xBF\xE5\xAE\xBD\xE5\xBA\xA6", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" },
-    { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xE4\xBF\x84\xE7\xBD\x97\xE6\x96\xAF\xE6\x96\xB9\xE5\x9D\x97", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
   { // AR
     { "\xEF\xBB\xA2\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBB\x98\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBA\x92\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xA3", "\xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\x9F\xEF\xBA\x8D", "GPS", "IR \xEF\xBA\x95\xEF\xBB\xAE\xEF\xBB\xA4\xEF\xBB\xB3\xEF\xBA\xAD", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBB\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBB\xB9\xEF\xBA\x8D" },
     { "Wi-Fi \xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBA\xBC\xEF\xBA\x97\xEF\xBA\x8D", "Wi-Fi \xEF\xBA\x94\xEF\xBB\xA4\xEF\xBA\x8B\xEF\xBA\x8E\xEF\xBB\x97", "Wi-Fi \xEF\xBB\x9E\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\xA4\xEF\xBA\x97", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAE\xEF\xBB\xA0\xEF\xBB\x8C\xEF\xBB\xA3", "\xEF\xBA\xB6\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBA\xB8\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x9C\xEF\xBA\x92\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBA\xEF\xBA\xA4\xEF\xBB\x93", "BT \xEF\xBA\xBA\xEF\xBA\xA4\xEF\xBB\x93", "\xEF\xBA\x95\xEF\xBB\xAE\xEF\xBA\xBC\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83", "\xEF\xBA\x95\xEF\xBB\xAE\xEF\xBA\xBB \xEF\xBA\xAA\xEF\xBB\x9F\xEF\xBB\xAE\xEF\xBB\xA3" },
     { "ASCII \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\xAE\xEF\xBA\xBB\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\x8C\xEF\xBB\x9F\xEF\xBA\x8D", "E \xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\x93\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBA\x87", "\xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAE\xEF\xBA\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x89\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\x98\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA1\xEF\xBA\x8E\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x9D\xEF\xBB\xAE\xEF\xBA\xA3" },
-    { "\xEF\xBB\xAA\xEF\xBA\x92\xEF\xBB\xA8\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x91\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBA\x87 \xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB3", "\xEF\xBA\x96\xEF\xBB\x97\xEF\xBA\x86\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xA1\xEF\xBA\x8E\xEF\xBA\x92\xEF\xBA\xBC\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "SOS \xEF\xBA\x80\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\xA7", "\xEF\xBA\xB1\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA3", "\xEF\xBA\xB2\xEF\xBB\xB3\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "\xEF\xBB\xA2\xEF\xBA\xB3\xEF\xBA\xAE\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBB\xBB\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83" },
+    { "\xEF\xBB\xAA\xEF\xBA\x92\xEF\xBB\xA8\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x91\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBA\x87 \xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB3", "\xEF\xBA\x96\xEF\xBB\x97\xEF\xBA\x86\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xA1\xEF\xBA\x8E\xEF\xBA\x92\xEF\xBA\xBC\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "SOS \xEF\xBA\x80\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\xA7", "\xEF\xBA\xB1\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA3", "Test watch", "\xEF\xBB\xA2\xEF\xBA\xB3\xEF\xBA\xAE\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBB\xBB\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83" },
     { "BT \xEF\xBA\x94\xEF\xBA\xA3\xEF\xBB\xAE\xEF\xBB\x9F", "BT \xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x84\xEF\xBB\x93", "BT \xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\x8B", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAA\xEF\xBB\xAC\xEF\xBA\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\xA2\xEF\xBA\xB4\xEF\xBB\x98\xEF\xBB\xA3", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBA\x97\xEF\xBB\xAE\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBD\xEF\xBA\xAE\xEF\xBB\x8B", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" },
-    { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xEF\xBA\xB2\xEF\xBB\xB3\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
   { // FA
     { "\xEF\xBB\xA2\xEF\xAF\xBE\xEF\xBB\xAE\xEF\xBB\x98\xEF\xBA\x97", "\xEF\xBA\x8F\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3\xEF\xBB\xA6\xEF\xAF\xBF\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBB\xA3", "\xEF\xBA\x96\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB3", "GPS", "IR \xEF\xBB\x9D\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBB\xA8\xEF\xAE\x90", "\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBA\xB7\xEF\xBB\xA1\xEF\xBA\xAA\xEF\xBB\x97", "\xEF\xBA\x9E\xEF\xBB\xA8\xEF\xBA\xB3\xEF\xBA\x90\xEF\xAF\xBF\xEF\xBA\xB7", "\xEF\xBB\xA9\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\xAB\xEF\xBA\x8E\xEF\xBB\xA3/\xEF\xBB\xA6\xEF\xAF\xBF\xEF\xBB\xA3\xEF\xBA\xAF", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xAF\xBF\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBA\x97" },
     { "Wi-Fi \xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBA\xBC\xEF\xBA\x97\xEF\xBA\x8D", "Wi-Fi \xEF\xBA\x96\xEF\xBA\xB4\xEF\xAF\xBF\xEF\xBB\x9F", "Wi-Fi \xEF\xBB\x9E\xEF\xAF\xBF\xEF\xBB\xA0\xEF\xBA\xA4\xEF\xBA\x97", "Wi-Fi \xEF\xBB\x89\xEF\xBB\xBC\xEF\xBB\x83\xEF\xBA\x8D", "Wi-Fi \xEF\xBB\x9E\xEF\xBA\xA7\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\x97", "\xEF\xBB\xAA\xEF\xAE\x91\xEF\xBA\x92\xEF\xBA\xB7 \xEF\xBB\xA6\xEF\xAE\x91\xEF\xBA\xB3\xEF\xBA\x8D", "BT \xEF\xBB\xA6\xEF\xAE\x91\xEF\xBA\xB3\xEF\xBA\x8D", "\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\xBB \xEF\xBB\x92\xEF\xAF\xBF\xEF\xBB\x83", "\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\xBB \xEF\xBA\xAA\xEF\xBB\x9F\xEF\xBB\xAE\xEF\xBB\xA3" },
     { "ASCII \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\xAE\xEF\xBA\xBB\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\x8B", "E \xEF\xAF\xBD\xEF\xBB\xA7\xEF\xBA\xA9\xEF\xBB\xAD\xEF\xBA\xB0\xEF\xBB\x93\xEF\xBA\x8D", "\xEF\xBA\x9E\xEF\xBB\xA8\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBA\xA9", "\xEF\xBA\x9E\xEF\xBB\xA8\xEF\xBA\xB3\xEF\xBA\x8F\xEF\xBA\x8E\xEF\xBA\x98\xEF\xBA\xB7", "\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBA\xB7\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBA\xA7", "\xEF\xAF\xBD\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBA\xB7\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\xAB", "\xEF\xBB\xA2\xEF\xBA\x98\xEF\xBA\xB4\xEF\xAF\xBF\xEF\xBA\xB3", "\xEF\xBB\xA9\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\x91\xEF\xBA\xAD\xEF\xBA\xA9" },
-    { "\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\xB8\xEF\xBB\xAB \xEF\xAE\x93\xEF\xBB\xA7\xEF\xBA\xAF", "\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBB\xA3\xEF\xBB\xAE\xEF\xBB\xA7\xEF\xBA\xAE\xEF\xAE\x90", "\xEF\xBA\xAE\xEF\xBB\xA4\xEF\xAF\xBE\xEF\xBA\x8E\xEF\xBA\x97", "\xEF\xBB\xA9\xEF\xBB\xAE\xEF\xBB\x97\xEF\xBB\x8D\xEF\xBA\x8D\xEF\xBA\xAE\xEF\xAD\xBC", "SOS \xEF\xBB\xA1\xEF\xBA\x8E\xEF\xAF\xBF\xEF\xAD\x98", "\xEF\xBA\xB1\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA3 \xEF\xBA\xAA\xEF\xAE\x90", "\xEF\xBA\xB2\xEF\xAF\xBE\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "\xEF\xAF\xBD\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA7", "\xEF\xBA\x8F\xEF\xBA\x8E\xEF\xBA\x98\xEF\xBA\xB7 \xEF\xBB\x92\xEF\xAF\xBF\xEF\xBB\x83" },
+    { "\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBA\xB8\xEF\xBB\xAB \xEF\xAE\x93\xEF\xBB\xA7\xEF\xBA\xAF", "\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBB\xA3\xEF\xBB\xAE\xEF\xBB\xA7\xEF\xBA\xAE\xEF\xAE\x90", "\xEF\xBA\xAE\xEF\xBB\xA4\xEF\xAF\xBE\xEF\xBA\x8E\xEF\xBA\x97", "\xEF\xBB\xA9\xEF\xBB\xAE\xEF\xBB\x97\xEF\xBB\x8D\xEF\xBA\x8D\xEF\xBA\xAE\xEF\xAD\xBC", "SOS \xEF\xBB\xA1\xEF\xBA\x8E\xEF\xAF\xBF\xEF\xAD\x98", "\xEF\xBA\xB1\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA3 \xEF\xBA\xAA\xEF\xAE\x90", "Test watch", "\xEF\xAF\xBD\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA7", "\xEF\xBA\x8F\xEF\xBA\x8E\xEF\xBA\x98\xEF\xBA\xB7 \xEF\xBB\x92\xEF\xAF\xBF\xEF\xBB\x83" },
     { "BT \xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBA\x92\xEF\xAF\xBF\xEF\xAE\x90", "BT \xEF\xBA\xB1\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\xA3", "BT \xEF\xBB\xAA\xEF\xBA\x8B\xEF\xBA\x8D\xEF\xBA\xAD\xEF\xBA\x8D", "\xEF\xAE\x93\xEF\xBB\xA7\xEF\xBA\xAD \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\x8E\xEF\xBB\xAB\xEF\xBA\x96\xEF\xBB\xA3\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA3", "\xEF\xAE\x8A\xEF\xBA\x8E\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBB\xAD \xEF\xBB\xA2\xEF\xAF\xBF\xEF\xBA\xB4\xEF\xBB\x98\xEF\xBA\x97", "\xEF\xBA\x96\xEF\xBB\xA7 \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\xAE\xEF\xAF\xBF\xEF\xBA\xB4\xEF\xBB\xA3 \xEF\xBA\xBD\xEF\xBA\xAE\xEF\xBB\x8B", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" },
-    { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xEF\xBA\xB2\xEF\xAF\xBE\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
   { // HE
     { "\xD7\x94\xD7\xA0\xD7\xA9 \xD7\x97\xD7\x95\xD7\x9C", "\xD7\x9F\xD7\x95\xD7\x91\xD7\xA9\xD7\x97\xD7\x9E", "\xD7\x9F\xD7\x95\xD7\xA2\xD7\xA9", "GPS", "IR \xD7\x98\xD7\x9C\xD7\xA9", "\xD7\x9D\xD7\x99\xD7\x93\xD7\xA2\xD7\xA6 \xD7\x93\xD7\x9E", "\xD7\xA2\xD7\x95\xD7\xA4\xD7\x99\xD7\xA9 \xD7\x93\xD7\x9E", "\xD7\x9F\xD7\x99\xD7\x95\xD7\x95\xD7\x9C/\xD7\x90\"\xD7\x94\xD7\x93\xD7\x9B", "\xD7\xAA\xD7\x95\xD7\xA8\xD7\x93\xD7\x92\xD7\x94" },
     { "Wi-Fi \xD7\xA8\xD7\x95\xD7\x91\xD7\x99\xD7\x97", "Wi-Fi \xD7\xAA\xD7\x9E\xD7\x99\xD7\xA9\xD7\xA8", "Wi-Fi \xD7\x97\xD7\x95\xD7\xAA\xD7\x99\xD7\xA0", "Wi-Fi \xD7\xA2\xD7\x93\xD7\x99\xD7\x9E", "\xD7\xAA\xD7\x95\xD7\xA2\xD7\xA8\xD7\xA4\xD7\x94", "\xD7\xAA\xD7\xA9\xD7\xA8 \xD7\xAA\xD7\xA7\xD7\x99\xD7\xA8\xD7\xA1", "BT \xD7\xAA\xD7\xA7\xD7\x99\xD7\xA8\xD7\xA1", "\xD7\x9C\xD7\x95\xD7\xA7 \xD7\x9D\xD7\x95\xD7\xA8\xD7\x98\xD7\xA7\xD7\xA4\xD7\xA1", "\xD7\x9C\xD7\x99\xD7\x9C\xD7\xA6 \xD7\x9C\xD7\x9C\xD7\x95\xD7\x97\xD7\x9E" },
     { "ASCII \xD7\xAA\xD7\x9C\xD7\x91\xD7\x98", "\xD7\xAA\xD7\x95\xD7\x93\xD7\x95\xD7\xA1\xD7\x99", "E \xD7\x99\xD7\xA4\xD7\xA1\xD7\x95\xD7\xAA", "\xD7\x9D\xD7\x95\xD7\x97 \xD7\x9F\xD7\xA9\xD7\x99\xD7\x99\xD7\x97", "\xD7\x94\xD7\xA6\xD7\x95\xD7\x90\xD7\xAA \xD7\x93\xD7\x9E", "\xD7\xA9\xD7\x9E\xD7\xA9 \xD7\xAA\xD7\x95\xD7\x9C\xD7\x99\xD7\xA2\xD7\xA4", "\xD7\xA8\xD7\x99\xD7\x95\xD7\x95\xD7\x90 \xD7\x92\xD7\x96\xD7\x9E", "\xD7\xAA\xD7\x9B\xD7\xA8\xD7\xA2\xD7\x9E \xD7\xA2\xD7\x93\xD7\x99\xD7\x9E", "\xD7\xAA\xD7\x95\xD7\x93\xD7\x95\xD7\x90" },
-    { "\xD7\xA8\xD7\xA8\xD7\x95\xD7\xA2\xD7\x9E \xD7\x9F\xD7\x95\xD7\xA2\xD7\xA9", "\xD7\xA8\xD7\xA4\xD7\x95\xD7\x98\xD7\xA1", "\xD7\xA8\xD7\x9E\xD7\x99\xD7\x99\xD7\x98", "\xD7\xA1\xD7\xA0\xD7\xA4", "SOS \xD7\xAA\xD7\x95\xD7\x90", "\xD7\xA1\xD7\xA8\xD7\x95\xD7\x9E \xD7\x93\xD7\x95\xD7\xA7", "\xD7\xA1\xD7\x99\xD7\xA8\xD7\x98\xD7\x98", "\xD7\xA8\xD7\x95\xD7\x99\xD7\xA6", "\xD7\x94\xD7\xA6\xD7\x95\xD7\x90\xD7\xAA .\xD7\x98\xD7\xA7\xD7\xA4\xD7\xA1" },
+    { "\xD7\xA8\xD7\xA8\xD7\x95\xD7\xA2\xD7\x9E \xD7\x9F\xD7\x95\xD7\xA2\xD7\xA9", "\xD7\xA8\xD7\xA4\xD7\x95\xD7\x98\xD7\xA1", "\xD7\xA8\xD7\x9E\xD7\x99\xD7\x99\xD7\x98", "\xD7\xA1\xD7\xA0\xD7\xA4", "SOS \xD7\xAA\xD7\x95\xD7\x90", "\xD7\xA1\xD7\xA8\xD7\x95\xD7\x9E \xD7\x93\xD7\x95\xD7\xA7", "Test watch", "\xD7\xA8\xD7\x95\xD7\x99\xD7\xA6", "\xD7\x94\xD7\xA6\xD7\x95\xD7\x90\xD7\xAA .\xD7\x98\xD7\xA7\xD7\xA4\xD7\xA1" },
     { "BT \xD7\xAA\xD7\x93\xD7\x9C\xD7\xA7\xD7\x9E", "BT \xD7\xA8\xD7\x91\xD7\x9B\xD7\xA2", "BT \xD7\xAA\xD7\x92\xD7\xA6\xD7\x9E", "\xD7\x9D\xD7\x99\xD7\xA2\xD7\x91\xD7\xA6 \xD7\xAA\xD7\x9C\xD7\x91\xD7\x98", "\xD7\x9D\xD7\x99\xD7\x93\xD7\x92\xD7\xA0", "\xD7\x97\xD7\xAA\xD7\x9E \xD7\xA7\xD7\x9C\xD7\x97\xD7\x9E", "\xD7\x9D\xD7\x99\xD7\x95\xD7\x95\xD7\xAA", "\xD7\x9A\xD7\x99\xD7\x9C\xD7\x95\xD7\x9E \xD7\x91\xD7\x97\xD7\x95\xD7\xA8", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" },
-    { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xD7\xA1\xD7\x99\xD7\xA8\xD7\x98\xD7\x98", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
   { // FR
     { "Calendrier", "Calcul.", "Horloge", "GPS", "T\xC3\xA9l\xC3\xA9""com. IR", "Podom\xC3\xA8tre", "Inclinom.", "Terre/Sat", "Param\xC3\xA8tres" },
     { "Wi-Fi conn.", "Wi-Fi liste", "Wi-Fi anal.", "Wi-Fi info", "Wi-Fi brou.", "Scan h\xC3\xB4tes", "Scan BT", "Spectre aud.", "G\xC3\xA9n. audio" },
     { "Table ASCII", "\xC3\x89l\xC3\xA9ments", "Additifs E", "Temp\xC3\xA9rat.", "Acc\xC3\xA9l\xC3\xA9rom.", "Activ. sol.", "M\xC3\xA9t\xC3\xA9o", "Infos syst.", "\xC3\x80 propos" },
-    { "Alarme", "Chrono", "Minuteur", "Lampe", "Signal SOS", "Code Morse", "Tetris", "Dessin", "Spectre acc." },
+    { "Alarme", "Chrono", "Minuteur", "Lampe", "Signal SOS", "Code Morse", "Test montre", "Dessin", "Spectre acc." },
     { "Clavier BT", "Souris BT", "Pr\xC3\xA9sent. BT", "Couleurs", "R\xC3\xA9sistances", "Div. tens.", "Notes mus.", "Piste PCB", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "Table DTMF", "D\xC3\xA9""cod. DTMF", "D\xC3\xA9""cod. Morse", "Mod. Standard" },
-    { "\xC3\x89""checs", "Dames", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "\xC3\x89""checs", "Dames", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
   { // DE
     { "Kalender", "Rechner", "Uhr", "GPS", "IR-Fernbed.", "Schrittz.", "Neigung", "Erde/Sat", "Einstell." },
     { "Wi-Fi Verb.", "Wi-Fi Liste", "Wi-Fi Anal.", "Wi-Fi Info", "Wi-Fi St\xC3\xB6r.", "Host-Scan", "BT-Scan", "Audio-Spek.", "Tongener." },
     { "ASCII-Tab.", "Elemente", "E-Nummern", "Temperatur", "Beschleun.", "Sonnenakt.", "Wetter", "Systeminfo", "\xC3\x9C""ber" },
-    { "Wecker", "Stoppuhr", "Timer", "Taschenl.", "SOS-Signal", "Morsecode", "Tetris", "Zeichnen", "Acc-Spekt." },
+    { "Wecker", "Stoppuhr", "Timer", "Taschenl.", "SOS-Signal", "Morsecode", "Uhr-Test", "Zeichnen", "Acc-Spekt." },
     { "BT-Tastat.", "BT-Maus", "BT-Pr\xC3\xA4sent.", "Farbtabelle", "Widerst.", "Spannungst.", "Notentab.", "Leiterbahn", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF-Tab.", "DTMF-Dek.", "Morse-Dek.", "Standardmod." },
-    { "Schach", "Dame", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "Schach", "Dame", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
   { // IT
     { "Calendario", "Calcol.", "Orologio", "GPS", "Telecom. IR", "Contapassi", "Inclinom.", "Terra/Sat", "Impostaz." },
     { "Wi-Fi conn.", "Wi-Fi lista", "Wi-Fi anal.", "Wi-Fi info", "Wi-Fi dist.", "Scan host", "Scan BT", "Spettro aud.", "Gen. audio" },
     { "Tab. ASCII", "Elementi", "Additivi E", "Temperat.", "Accelerom.", "Att. solare", "Meteo", "Info sist.", "Info app" },
-    { "Sveglia", "Cronometro", "Timer", "Torcia", "Segnale SOS", "Codice Morse", "Tetris", "Disegno", "Spettro acc." },
+    { "Sveglia", "Cronometro", "Timer", "Torcia", "Segnale SOS", "Codice Morse", "Test orol.", "Disegno", "Spettro acc." },
     { "Tastiera BT", "Mouse BT", "Present. BT", "Colori", "Resistori", "Part. tens.", "Note mus.", "Traccia PCB", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "Tab. DTMF", "Dec. DTMF", "Dec. Morse", "Mod. Standard" },
-    { "Scacchi", "Dama", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "Scacchi", "Dama", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
   { // ES
     { "Calendario", "Calcul.", "Reloj", "GPS", "Mando IR", "Pod\xC3\xB3metro", "Inclin\xC3\xB3m.", "Tierra/Sat", "Ajustes" },
     { "Wi-Fi conex.", "Wi-Fi lista", "Wi-Fi an\xC3\xA1l.", "Wi-Fi info", "Wi-Fi interf.", "Esc. hosts", "Esc. BT", "Esp. audio", "Gen. audio" },
     { "Tabla ASCII", "Elementos", "Aditivos E", "Temperat.", "Aceler\xC3\xB3m.", "Act. solar", "Clima", "Info sist.", "Acerca de" },
-    { "Alarma", "Cron\xC3\xB3metro", "Temporiz.", "Linterna", "Se\xC3\xB1""al SOS", "C\xC3\xB3""digo Morse", "Tetris", "Dibujo", "Esp. acel." },
+    { "Alarma", "Cron\xC3\xB3metro", "Temporiz.", "Linterna", "Se\xC3\xB1""al SOS", "C\xC3\xB3""digo Morse", "Test reloj", "Dibujo", "Esp. acel." },
     { "Teclado BT", "Rat\xC3\xB3n BT", "Present. BT", "Colores", "Resistores", "Div. tens.", "Notas mus.", "Pista PCB", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "Tabla DTMF", "Dec. DTMF", "Dec. Morse", "Mod. Est\xC3\xA1ndar" },
-    { "Ajedrez", "Damas", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "Ajedrez", "Damas", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
   { // PL
     { "Kalendarz", "Kalkul.", "Zegar", "GPS", "Pilot IR", "Krokomierz", "Pochy\xC5\x82om.", "Ziemia/Sat", "Ustawienia" },
     { "Wi-Fi po\xC5\x82.", "Wi-Fi lista", "Wi-Fi anal.", "Wi-Fi info", "Wi-Fi zak\xC5\x82.", "Skan host.", "Skan BT", "Widmo audio", "Gen. audio" },
     { "Tab. ASCII", "Pierwiastki", "Dodatki E", "Temperat.", "Akcelerom.", "Akt. s\xC5\x82on.", "Pogoda", "Info syst.", "O programie" },
-    { "Budzik", "Stoper", "Minutnik", "Latarka", "Sygna\xC5\x82 SOS", "Alf. Morse", "Tetris", "Rysowanie", "Widmo akc." },
+    { "Budzik", "Stoper", "Minutnik", "Latarka", "Sygna\xC5\x82 SOS", "Alf. Morse", "Test zeg.", "Rysowanie", "Widmo akc." },
     { "Klaw. BT", "Mysz BT", "Prezent. BT", "Kolory", "Rezystory", "Dziel. nap.", "Tabela nut", "\xC5\x9A""cie\xC5\xBCka PCB", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "Tab. DTMF", "Dek. DTMF", "Dek. Morse", "Model Stand." },
-    { "Szachy", "Warcaby", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "", "", "" },
+    { "Szachy", "Warcaby", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
   },
 };
 
-const char* UI_SETTINGS_TITLES[UI_LANG_COUNT][12] = {
-  { "Wi-Fi power", "Display light intensity", "Display light time", "Touch vibration", "Touch sensitivity", "Charge current", "Power settings", "Wake-up condition", "Interface language", "Interface style", "Lora frequency", "CPU frequency" }, // EN
-  { "\xCF\xE8\xF2\xE0\xED\xE8\xE5 Wi-Fi", "\xDF\xF0\xEA\xEE\xF1\xF2\xFC \xFD\xEA\xF0\xE0\xED\xE0", "\xC2\xF0\xE5\xEC\xFF \xEF\xEE\xE4\xF1\xE2\xE5\xF2\xEA\xE8", "\xC2\xE8\xE1\xF0\xEE\xEE\xF2\xEA\xEB\xE8\xEA", "\xD7\xF3\xE2\xF1\xF2\xE2. \xF2\xE0\xF7\xF1\xEA\xF0\xE8\xED\xE0", "\xD2\xEE\xEA \xE7\xE0\xF0\xFF\xE4\xEA\xE8", "\xCF\xE8\xF2\xE0\xED\xE8\xE5 \xEC\xEE\xE4\xF3\xEB\xE5\xE9", "\xD3\xF1\xEB\xEE\xE2\xE8\xE5 \xEF\xF0\xEE\xE1\xF3\xE6\xE4.", "\xDF\xE7\xFB\xEA \xE8\xED\xF2\xE5\xF0\xF4\xE5\xE9\xF1\xE0", "\xD1\xF2\xE8\xEB\xFC \xE8\xED\xF2\xE5\xF0\xF4\xE5\xE9\xF1\xE0", "\xD7\xE0\xF1\xF2\xEE\xF2\xE0 LoRa", "\xD7\xE0\xF1\xF2\xEE\xF2\xE0 CPU" }, // RU
-  { "Wi-Fi \xE7\x94\xB5\xE6\xBA\x90", "\xE5\xB1\x8F\xE5\xB9\x95\xE4\xBA\xAE\xE5\xBA\xA6", "\xE8\x83\x8C\xE5\x85\x89\xE6\x97\xB6\xE9\x97\xB4", "\xE8\xA7\xA6\xE6\x8E\xA7\xE6\x8C\xAF\xE5\x8A\xA8", "\xE8\xA7\xA6\xE6\x8E\xA7\xE7\x81\xB5\xE6\x95\x8F\xE5\xBA\xA6", "\xE5\x85\x85\xE7\x94\xB5\xE7\x94\xB5\xE6\xB5\x81", "\xE6\xA8\xA1\xE5\x9D\x97\xE7\x94\xB5\xE6\xBA\x90", "\xE5\x94\xA4\xE9\x86\x92\xE6\x9D\xA1\xE4\xBB\xB6", "\xE7\x95\x8C\xE9\x9D\xA2\xE8\xAF\xAD\xE8\xA8\x80", "\xE7\x95\x8C\xE9\x9D\xA2\xE9\xA3\x8E\xE6\xA0\xBC", "LoRa \xE4\xB8\xBB\xE9\xA2\x91", "CPU \xE4\xB8\xBB\xE9\xA2\x91" }, // ZH
-  { "Wi-Fi \xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x83", "\xEF\xBA\x94\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x89\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xB3", "\xEF\xBA\x93\xEF\xBA\x80\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBA\x93\xEF\xBA\xAA\xEF\xBB\xA3", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3", "\xEF\xBB\xA6\xEF\xBA\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xB4\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBA\x87", "\xEF\xBB\x85\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBB\x81\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xBA\xB7", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\x90\xEF\xBB\x9F", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x82\xEF\xBB\xA4\xEF\xBB\xA7", "LoRa \xEF\xBA\xA9\xEF\xBA\xA9\xEF\xBA\xAE\xEF\xBA\x97", "CPU \xEF\xBA\xA9\xEF\xBA\xA9\xEF\xBA\xAE\xEF\xBA\x97" }, // AR
-  { "Wi-Fi \xEF\xBB\x95\xEF\xBA\xAE\xEF\xBA\x91", "\xEF\xBB\xAA\xEF\xBA\xA4\xEF\xBB\x94\xEF\xBA\xBB \xEF\xAF\xBD\xEF\xAF\xBE\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBA\xB7\xEF\xBB\xAD\xEF\xBA\xAD", "\xEF\xBB\xAA\xEF\xBA\xA4\xEF\xBB\x94\xEF\xBA\xBB \xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA7 \xEF\xBB\xA5\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBA\xAF", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\x9F \xEF\xBA\xB5\xEF\xBA\xAF\xEF\xBA\xAE\xEF\xBB\x9F", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\x9F \xEF\xBA\x96\xEF\xAF\xBF\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3", "\xEF\xAE\x8A\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB7 \xEF\xBB\xA5\xEF\xBA\x8E\xEF\xAF\xBE\xEF\xBA\xAE\xEF\xBA\x9F", "\xEF\xBB\x95\xEF\xBA\xAE\xEF\xBA\x91 \xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xAF\xBF\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBA\x97", "\xEF\xAF\xBC\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBA\x91 \xEF\xBB\x81\xEF\xBA\xAE\xEF\xBA\xB7", "\xEF\xBB\x82\xEF\xBA\x91\xEF\xBA\x8D\xEF\xBA\xAD \xEF\xBB\xA5\xEF\xBA\x8E\xEF\xBA\x91\xEF\xBA\xAF", "\xEF\xBB\x82\xEF\xBA\x91\xEF\xBA\x8D\xEF\xBA\xAD \xEF\xAE\x8F\xEF\xBA\x92\xEF\xBA\xB3", "LoRa \xEF\xBA\xB2\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xAE\x90\xEF\xBA\xAE\xEF\xBB\x93", "CPU \xEF\xBA\xB2\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xAE\x90\xEF\xBA\xAE\xEF\xBB\x93" }, // FA
-  { "Wi-Fi \xD7\x9C\xD7\x9E\xD7\xA9\xD7\x97", "\xD7\x9A\xD7\xA1\xD7\x9E \xD7\xAA\xD7\x95\xD7\xA8\xD7\x99\xD7\x94\xD7\x91", "\xD7\x94\xD7\xA8\xD7\x95\xD7\x90\xD7\xAA \xD7\x9F\xD7\x9E\xD7\x96", "\xD7\xA2\xD7\x92\xD7\x9E \xD7\x98\xD7\x98\xD7\xA8", "\xD7\xA2\xD7\x92\xD7\x9E \xD7\xAA\xD7\x95\xD7\xA9\xD7\x99\xD7\x92\xD7\xA8", "\xD7\x94\xD7\xA0\xD7\x99\xD7\xA2\xD7\x98 \xD7\x9D\xD7\xA8\xD7\x96", "\xD7\x9C\xD7\x9E\xD7\xA9\xD7\x97 \xD7\xAA\xD7\x95\xD7\xA8\xD7\x93\xD7\x92\xD7\x94", "\xD7\x94\xD7\x9E\xD7\x9B\xD7\xA9\xD7\x94 \xD7\x99\xD7\x90\xD7\xA0\xD7\xAA", "\xD7\xA7\xD7\xA9\xD7\x9E\xD7\x9E \xD7\xAA\xD7\xA4\xD7\xA9", "\xD7\xA7\xD7\xA9\xD7\x9E\xD7\x9E \xD7\x9F\xD7\x95\xD7\xA0\xD7\x92\xD7\xA1", "LoRa \xD7\xA8\xD7\x93\xD7\xAA", "CPU \xD7\xA8\xD7\x93\xD7\xAA" }, // HE
-  { "Aliment. Wi-Fi", "Luminosit\xC3\xA9", "Dur\xC3\xA9""e \xC3\xA9""clairage", "Vibration tactile", "Sensibilit\xC3\xA9 tact.", "Courant charge", "Gestion \xC3\xA9nergie", "Condition r\xC3\xA9veil", "Langue interface", "Style interface", "Fr\xC3\xA9quence LoRa", "Fr\xC3\xA9quence CPU" }, // FR
-  { "Wi-Fi Strom", "Display-Helligk.", "Display-Leuchtd.", "Touch-Vibration", "Touch-Empfindl.", "Ladestrom", "Energie-Einst.", "Weckbedingung", "Sprache", "Oberfl\xC3\xA4""chenstil", "LoRa-Frequenz", "CPU-Frequenz" }, // DE
-  { "Energia Wi-Fi", "Luminosit\xC3\xA0", "Tempo retroill.", "Vibrazione touch", "Sensibilit\xC3\xA0 touch", "Corrente carica", "Impost. energia", "Condiz. risveglio", "Lingua interf.", "Stile interf.", "Frequenza LoRa", "Frequenza CPU" }, // IT
-  { "Energ\xC3\xAD""a Wi-Fi", "Brillo pantalla", "Tiempo de luz", "Vibraci\xC3\xB3n t\xC3\xA1""ctil", "Sensib. t\xC3\xA1""ctil", "Corriente carga", "Ajustes energ\xC3\xAD""a", "Cond. despertar", "Idioma interfaz", "Estilo interfaz", "Frecuencia LoRa", "Frecuencia CPU" }, // ES
-  { "Zasilanie Wi-Fi", "Jasno\xC5\x9B\xC4\x87 ekranu", "Czas pod\xC5\x9Bwietl.", "Wibracja dotyku", "Czu\xC5\x82o\xC5\x9B\xC4\x87 dotyku", "Pr\xC4\x85""d \xC5\x82""adowania", "Zasilanie mod.", "Warunek wybudz.", "J\xC4\x99zyk interfejsu", "Styl interfejsu", "Cz\xC4\x99st. LoRa", "Cz\xC4\x99st. CPU" }, // PL
+const char* UI_SETTINGS_TITLES[UI_LANG_COUNT][17] = {
+  { "Wi-Fi power", "Display light intensity", "Display light time", "Touch vibration", "Touch sensitivity", "Charge current", "Power settings", "Wake-up condition", "Interface language", "Interface style", "Lora frequency", "CPU frequency", "Clock settings", "Start application", "Sound settings", "Touch swipe", "Menu design" }, // EN
+  { "\xCF\xE8\xF2\xE0\xED\xE8\xE5 Wi-Fi", "\xDF\xF0\xEA\xEE\xF1\xF2\xFC \xFD\xEA\xF0\xE0\xED\xE0", "\xC2\xF0\xE5\xEC\xFF \xEF\xEE\xE4\xF1\xE2\xE5\xF2\xEA\xE8", "\xC2\xE8\xE1\xF0\xEE\xEE\xF2\xEA\xEB\xE8\xEA", "\xD7\xF3\xE2\xF1\xF2\xE2. \xF2\xE0\xF7\xF1\xEA\xF0\xE8\xED\xE0", "\xD2\xEE\xEA \xE7\xE0\xF0\xFF\xE4\xEA\xE8", "\xCF\xE8\xF2\xE0\xED\xE8\xE5 \xEC\xEE\xE4\xF3\xEB\xE5\xE9", "\xD3\xF1\xEB\xEE\xE2\xE8\xE5 \xEF\xF0\xEE\xE1\xF3\xE6\xE4.", "\xDF\xE7\xFB\xEA \xE8\xED\xF2\xE5\xF0\xF4\xE5\xE9\xF1\xE0", "\xD1\xF2\xE8\xEB\xFC \xE8\xED\xF2\xE5\xF0\xF4\xE5\xE9\xF1\xE0", "\xD7\xE0\xF1\xF2\xEE\xF2\xE0 LoRa", "\xD7\xE0\xF1\xF2\xEE\xF2\xE0 CPU", "\xCD\xE0\xF1\xF2\xF0\xEE\xE9\xEA\xE0 \xF7\xE0\xF1\xEE\xE2", "\xD1\xF2\xE0\xF0\xF2. \xEF\xF0\xE8\xEB\xEE\xE6.", "\xCD\xE0\xF1\xF2\xF0\xEE\xE9\xEA\xE0 \xE7\xE2\xF3\xEA\xE0", "\xD1\xE2\xE0\xE9\xEF \xEC\xE5\xED\xFE", "\xC4\xE8\xE7\xE0\xE9\xED \xEC\xE5\xED\xFE" }, // RU
+  { "Wi-Fi \xE7\x94\xB5\xE6\xBA\x90", "\xE5\xB1\x8F\xE5\xB9\x95\xE4\xBA\xAE\xE5\xBA\xA6", "\xE8\x83\x8C\xE5\x85\x89\xE6\x97\xB6\xE9\x97\xB4", "\xE8\xA7\xA6\xE6\x8E\xA7\xE6\x8C\xAF\xE5\x8A\xA8", "\xE8\xA7\xA6\xE6\x8E\xA7\xE7\x81\xB5\xE6\x95\x8F\xE5\xBA\xA6", "\xE5\x85\x85\xE7\x94\xB5\xE7\x94\xB5\xE6\xB5\x81", "\xE6\xA8\xA1\xE5\x9D\x97\xE7\x94\xB5\xE6\xBA\x90", "\xE5\x94\xA4\xE9\x86\x92\xE6\x9D\xA1\xE4\xBB\xB6", "\xE7\x95\x8C\xE9\x9D\xA2\xE8\xAF\xAD\xE8\xA8\x80", "\xE7\x95\x8C\xE9\x9D\xA2\xE9\xA3\x8E\xE6\xA0\xBC", "LoRa \xE4\xB8\xBB\xE9\xA2\x91", "CPU \xE4\xB8\xBB\xE9\xA2\x91", "\xE6\x97\xB6\xE9\x92\x9F\xE8\xAE\xBE\xE7\xBD\xAE", "Start application", "Sound settings", "Touch swipe", "Menu design" }, // ZH
+  { "Wi-Fi \xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x83", "\xEF\xBA\x94\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x89\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xB3", "\xEF\xBA\x93\xEF\xBA\x80\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBA\x93\xEF\xBA\xAA\xEF\xBB\xA3", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3", "\xEF\xBB\xA6\xEF\xBA\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xB4\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBA\x87", "\xEF\xBB\x85\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBB\x81\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xBA\xB7", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\x90\xEF\xBB\x9F", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x82\xEF\xBB\xA4\xEF\xBB\xA7", "LoRa \xEF\xBA\xA9\xEF\xBA\xA9\xEF\xBA\xAE\xEF\xBA\x97", "CPU \xEF\xBA\xA9\xEF\xBA\xA9\xEF\xBA\xAE\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBA\x87", "Start application", "Sound settings", "Touch swipe", "Menu design" }, // AR
+  { "Wi-Fi \xEF\xBB\x95\xEF\xBA\xAE\xEF\xBA\x91", "\xEF\xBB\xAA\xEF\xBA\xA4\xEF\xBB\x94\xEF\xBA\xBB \xEF\xAF\xBD\xEF\xAF\xBE\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBA\xB7\xEF\xBB\xAD\xEF\xBA\xAD", "\xEF\xBB\xAA\xEF\xBA\xA4\xEF\xBB\x94\xEF\xBA\xBB \xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBB\xA7 \xEF\xBB\xA5\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBA\xAF", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\x9F \xEF\xBA\xB5\xEF\xBA\xAF\xEF\xBA\xAE\xEF\xBB\x9F", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\x9F \xEF\xBA\x96\xEF\xAF\xBF\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3", "\xEF\xAE\x8A\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB7 \xEF\xBB\xA5\xEF\xBA\x8E\xEF\xAF\xBE\xEF\xBA\xAE\xEF\xBA\x9F", "\xEF\xBB\x95\xEF\xBA\xAE\xEF\xBA\x91 \xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xAF\xBF\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBA\x97", "\xEF\xAF\xBC\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBA\x91 \xEF\xBB\x81\xEF\xBA\xAE\xEF\xBA\xB7", "\xEF\xBB\x82\xEF\xBA\x91\xEF\xBA\x8D\xEF\xBA\xAD \xEF\xBB\xA5\xEF\xBA\x8E\xEF\xBA\x91\xEF\xBA\xAF", "\xEF\xBB\x82\xEF\xBA\x91\xEF\xBA\x8D\xEF\xBA\xAD \xEF\xAE\x8F\xEF\xBA\x92\xEF\xBA\xB3", "LoRa \xEF\xBA\xB2\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xAE\x90\xEF\xBA\xAE\xEF\xBB\x93", "CPU \xEF\xBA\xB2\xEF\xBB\xA7\xEF\xBA\x8E\xEF\xAE\x90\xEF\xBA\xAE\xEF\xBB\x93", "\xEF\xBA\x96\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB3 \xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xAF\xBF\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBA\x97", "Start application", "Sound settings", "Touch swipe", "Menu design" }, // FA
+  { "Wi-Fi \xD7\x9C\xD7\x9E\xD7\xA9\xD7\x97", "\xD7\x9A\xD7\xA1\xD7\x9E \xD7\xAA\xD7\x95\xD7\xA8\xD7\x99\xD7\x94\xD7\x91", "\xD7\x94\xD7\xA8\xD7\x95\xD7\x90\xD7\xAA \xD7\x9F\xD7\x9E\xD7\x96", "\xD7\xA2\xD7\x92\xD7\x9E \xD7\x98\xD7\x98\xD7\xA8", "\xD7\xA2\xD7\x92\xD7\x9E \xD7\xAA\xD7\x95\xD7\xA9\xD7\x99\xD7\x92\xD7\xA8", "\xD7\x94\xD7\xA0\xD7\x99\xD7\xA2\xD7\x98 \xD7\x9D\xD7\xA8\xD7\x96", "\xD7\x9C\xD7\x9E\xD7\xA9\xD7\x97 \xD7\xAA\xD7\x95\xD7\xA8\xD7\x93\xD7\x92\xD7\x94", "\xD7\x94\xD7\x9E\xD7\x9B\xD7\xA9\xD7\x94 \xD7\x99\xD7\x90\xD7\xA0\xD7\xAA", "\xD7\xA7\xD7\xA9\xD7\x9E\xD7\x9E \xD7\xAA\xD7\xA4\xD7\xA9", "\xD7\xA7\xD7\xA9\xD7\x9E\xD7\x9E \xD7\x9F\xD7\x95\xD7\xA0\xD7\x92\xD7\xA1", "LoRa \xD7\xA8\xD7\x93\xD7\xAA", "CPU \xD7\xA8\xD7\x93\xD7\xAA", "\xD7\x9F\xD7\x95\xD7\xA2\xD7\xA9 \xD7\xAA\xD7\x95\xD7\xA8\xD7\x93\xD7\x92\xD7\x94", "Start application", "Sound settings", "Touch swipe", "Menu design" }, // HE
+  { "Aliment. Wi-Fi", "Luminosit\xC3\xA9", "Dur\xC3\xA9""e \xC3\xA9""clairage", "Vibration tactile", "Sensibilit\xC3\xA9 tact.", "Courant charge", "Gestion \xC3\xA9nergie", "Condition r\xC3\xA9veil", "Langue interface", "Style interface", "Fr\xC3\xA9quence LoRa", "Fr\xC3\xA9quence CPU", "R\xC3\xA9glage horloge", "Appli d\xC3\xA9marrage", "Param. audio", "Glisser menu", "Design menu" }, // FR
+  { "Wi-Fi Strom", "Display-Helligk.", "Display-Leuchtd.", "Touch-Vibration", "Touch-Empfindl.", "Ladestrom", "Energie-Einst.", "Weckbedingung", "Sprache", "Oberfl\xC3\xA4""chenstil", "LoRa-Frequenz", "CPU-Frequenz", "Uhreinstellungen", "Start-App", "Ton-Einstell.", "Wischgeste", "Men\xC3\xBC-Design" }, // DE
+  { "Energia Wi-Fi", "Luminosit\xC3\xA0", "Tempo retroill.", "Vibrazione touch", "Sensibilit\xC3\xA0 touch", "Corrente carica", "Impost. energia", "Condiz. risveglio", "Lingua interf.", "Stile interf.", "Frequenza LoRa", "Frequenza CPU", "Impost. orologio", "App iniziale", "Impost. audio", "Scorri menu", "Design menu" }, // IT
+  { "Energ\xC3\xAD""a Wi-Fi", "Brillo pantalla", "Tiempo de luz", "Vibraci\xC3\xB3n t\xC3\xA1""ctil", "Sensib. t\xC3\xA1""ctil", "Corriente carga", "Ajustes energ\xC3\xAD""a", "Cond. despertar", "Idioma interfaz", "Estilo interfaz", "Frecuencia LoRa", "Frecuencia CPU", "Ajustes reloj", "App de inicio", "Ajustes sonido", "Deslizar menu", "Dise\xC3\xB1o menu" }, // ES
+  { "Zasilanie Wi-Fi", "Jasno\xC5\x9B\xC4\x87 ekranu", "Czas pod\xC5\x9Bwietl.", "Wibracja dotyku", "Czu\xC5\x82o\xC5\x9B\xC4\x87 dotyku", "Pr\xC4\x85""d \xC5\x82""adowania", "Zasilanie mod.", "Warunek wybudz.", "J\xC4\x99zyk interfejsu", "Styl interfejsu", "Cz\xC4\x99st. LoRa", "Cz\xC4\x99st. CPU", "Ustaw. zegara", "Aplik. startowa", "Ustaw. dzwieku", "Przesuw. menu", "Wygl\xC4\x85""d menu" }, // PL
 };
 
 const char* UI_LANG_NAMES[UI_LANG_COUNT][UI_LANG_COUNT] = {
@@ -2756,18 +2920,18 @@ const char* UI_LANG_NAMES[UI_LANG_COUNT][UI_LANG_COUNT] = {
   { "Angielski", "Rosyjski", "Chi\xC5\x84ski (upr.)", "Arabski", "Perski", "Hebrajski", "Francuski", "Niemiecki", "W\xC5\x82oski", "Hiszpa\xC5\x84ski", "Polski" }, // PL
 };
 
-const char* UI_STYLE_NAMES[UI_LANG_COUNT][10] = {
-  { "Color", "Red", "Green", "Blue", "White", "Yellow", "Pink", "Cyan", "Orange", "White inverted" }, // EN
-  { "\xD6\xE2\xE5\xF2\xED\xEE\xE9", "\xCA\xF0\xE0\xF1\xED\xFB\xE9", "\xC7\xE5\xEB\xE5\xED\xFB\xE9", "\xD1\xE8\xED\xE8\xE9", "\xC1\xE5\xEB\xFB\xE9", "\xC6\xE5\xEB\xF2\xFB\xE9", "\xD0\xEE\xE7\xEE\xE2\xFB\xE9", "\xC3\xEE\xEB\xF3\xE1\xEE\xE9", "\xCE\xF0\xE0\xED\xE6\xE5\xE2\xFB\xE9", "\xC1\xE5\xEB\xFB\xE9 \xE8\xED\xE2\xE5\xF0\xF2." }, // RU
-  { "\xE5\xBD\xA9\xE8\x89\xB2", "\xE7\xBA\xA2\xE8\x89\xB2", "\xE7\xBB\xBF\xE8\x89\xB2", "\xE8\x93\x9D\xE8\x89\xB2", "\xE7\x99\xBD\xE8\x89\xB2", "\xE9\xBB\x84\xE8\x89\xB2", "\xE7\xB2\x89\xE8\x89\xB2", "\xE9\x9D\x92\xE8\x93\x9D\xE8\x89\xB2", "\xE6\xA9\x99\xE8\x89\xB2", "\xE5\x8F\x8D\xE8\x89\xB2\xE7\x99\xBD" }, // ZH
-  { "\xEF\xBB\xA5\xEF\xBB\xAE\xEF\xBB\xA0\xEF\xBB\xA3", "\xEF\xBA\xAE\xEF\xBB\xA4\xEF\xBA\xA3\xEF\xBA\x83", "\xEF\xBA\xAE\xEF\xBB\x80\xEF\xBA\xA7\xEF\xBA\x83", "\xEF\xBB\x95\xEF\xBA\xAD\xEF\xBA\xAF\xEF\xBA\x83", "\xEF\xBA\xBE\xEF\xBB\xB4\xEF\xBA\x91\xEF\xBA\x83", "\xEF\xBA\xAE\xEF\xBB\x94\xEF\xBA\xBB\xEF\xBA\x83", "\xEF\xBB\xB1\xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBB\xAD", "\xEF\xBB\xB1\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBA\xB3", "\xEF\xBB\xB2\xEF\xBB\x9F\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBA\x97\xEF\xBA\xAE\xEF\xBA\x91", "\xEF\xBA\xB1\xEF\xBB\xAE\xEF\xBB\x9C\xEF\xBB\x8C\xEF\xBB\xA3 \xEF\xBA\xBE\xEF\xBB\xB4\xEF\xBA\x91\xEF\xBA\x83" }, // AR
-  { "\xEF\xAF\xBD\xEF\xAE\x95\xEF\xBB\xA7\xEF\xBA\xAD", "\xEF\xBA\xB0\xEF\xBB\xA3\xEF\xBA\xAE\xEF\xBB\x97", "\xEF\xBA\xB0\xEF\xBA\x92\xEF\xBA\xB3", "\xEF\xAF\xBD\xEF\xBA\x91\xEF\xBA\x81", "\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBB\x94\xEF\xBA\xB3", "\xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBA\xAF", "\xEF\xAF\xBD\xEF\xBA\x97\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBA\xBB", "\xEF\xAF\xBC\xEF\xBA\x8D\xEF\xBB\xA9\xEF\xBA\xAF\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xAF\xBF\xEF\xBB\x93", "\xEF\xAF\xBD\xEF\xBA\xA0\xEF\xBB\xA7\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xA7", "\xEF\xBA\xB1\xEF\xBB\xAE\xEF\xAE\x91\xEF\xBB\x8C\xEF\xBB\xA3 \xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBB\x94\xEF\xBA\xB3" }, // FA
-  { "\xD7\x99\xD7\xA0\xD7\x95\xD7\xA2\xD7\x91\xD7\xA6", "\xD7\x9D\xD7\x95\xD7\x93\xD7\x90", "\xD7\xA7\xD7\x95\xD7\xA8\xD7\x99", "\xD7\x9C\xD7\x95\xD7\x97\xD7\x9B", "\xD7\x9F\xD7\x91\xD7\x9C", "\xD7\x91\xD7\x95\xD7\x94\xD7\xA6", "\xD7\x93\xD7\x95\xD7\xA8\xD7\x95", "\xD7\x9F\xD7\x90\xD7\x99\xD7\xA6", "\xD7\x9D\xD7\x95\xD7\xAA\xD7\x9B", "\xD7\x9A\xD7\x95\xD7\xA4\xD7\x94 \xD7\x9F\xD7\x91\xD7\x9C" }, // HE
-  { "Couleur", "Rouge", "Vert", "Bleu", "Blanc", "Jaune", "Rose", "Cyan", "Orange", "Blanc inv." }, // FR
-  { "Farbig", "Rot", "Gr\xC3\xBCn", "Blau", "Wei\xC3\x9F", "Gelb", "Rosa", "Cyan", "Orange", "Wei\xC3\x9F inv." }, // DE
-  { "Colore", "Rosso", "Verde", "Blu", "Bianco", "Giallo", "Rosa", "Ciano", "Arancio", "Bianco inv." }, // IT
-  { "Color", "Rojo", "Verde", "Azul", "Blanco", "Amarillo", "Rosa", "Cian", "Naranja", "Blanco inv." }, // ES
-  { "Kolor", "Czerwony", "Zielony", "Niebieski", "Bia\xC5\x82y", "\xC5\xBB\xC3\xB3\xC5\x82ty", "R\xC3\xB3\xC5\xBCowy", "B\xC5\x82\xC4\x99kitny", "Pomara\xC5\x84""cz.", "Bia\xC5\x82y odwr." }, // PL
+const char* UI_STYLE_NAMES[UI_LANG_COUNT][UI_STYLE_COUNT] = {
+  { "Color", "Red", "Green", "Blue", "White", "Yellow", "Pink", "Cyan", "Orange", "White inverted", "Matrix", "Metro 2033", "GTA (Miami)", "Fallout (Pip-Boy)", "Umbrella Corporation", "New Year theme" }, // EN
+  { "\xD6\xE2\xE5\xF2\xED\xEE\xE9", "\xCA\xF0\xE0\xF1\xED\xFB\xE9", "\xC7\xE5\xEB\xE5\xED\xFB\xE9", "\xD1\xE8\xED\xE8\xE9", "\xC1\xE5\xEB\xFB\xE9", "\xC6\xE5\xEB\xF2\xFB\xE9", "\xD0\xEE\xE7\xEE\xE2\xFB\xE9", "\xC3\xEE\xEB\xF3\xE1\xEE\xE9", "\xCE\xF0\xE0\xED\xE6\xE5\xE2\xFB\xE9", "\xC1\xE5\xEB\xFB\xE9 \xE8\xED\xE2\xE5\xF0\xF2.", "\xCC\xE0\xF2\xF0\xE8\xF6\xE0", "\xCC\xE5\xF2\xF0\xEE 2033", "GTA (\xCC\xE0\xE9\xE0\xEC\xE8)", "Fallout (\xCF\xE8\xEF-\xC1\xEE\xE9)", "Umbrella Corporation", "\xCD\xEE\xE2\xEE\xE3\xEE\xE4\xED\xFF\xFF \xF2\xE5\xEC\xE0" }, // RU
+  { "\xE5\xBD\xA9\xE8\x89\xB2", "\xE7\xBA\xA2\xE8\x89\xB2", "\xE7\xBB\xBF\xE8\x89\xB2", "\xE8\x93\x9D\xE8\x89\xB2", "\xE7\x99\xBD\xE8\x89\xB2", "\xE9\xBB\x84\xE8\x89\xB2", "\xE7\xB2\x89\xE8\x89\xB2", "\xE9\x9D\x92\xE8\x93\x9D\xE8\x89\xB2", "\xE6\xA9\x99\xE8\x89\xB2", "\xE5\x8F\x8D\xE8\x89\xB2\xE7\x99\xBD", "\xE9\xBB\x91\xE5\xAE\xA2\xE5\xB8\x9D\xE5\x9B\xBD", "\xE5\x9C\xB0\xE9\x93\x81 2033", "GTA (\xE8\xBF\x88\xE9\x98\xBF\xE5\xAF\x86)", "\xE8\xBE\x90\xE5\xB0\x84 (\xE5\x93\x94\xE5\x93\x94\xE5\xB0\x8F\xE5\xAD\x90)", "\xE4\xBF\x9D\xE6\x8A\xA4\xE4\xBC\x9E\xE5\x85\xAC\xE5\x8F\xB8", "\xE6\x96\xB0\xE5\xB9\xB4\xE4\xB8\xBB\xE9\xA2\x98" }, // ZH
+  { "\xEF\xBB\xA5\xEF\xBB\xAE\xEF\xBB\xA0\xEF\xBB\xA3", "\xEF\xBA\xAE\xEF\xBB\xA4\xEF\xBA\xA3\xEF\xBA\x83", "\xEF\xBA\xAE\xEF\xBB\x80\xEF\xBA\xA7\xEF\xBA\x83", "\xEF\xBB\x95\xEF\xBA\xAD\xEF\xBA\xAF\xEF\xBA\x83", "\xEF\xBA\xBE\xEF\xBB\xB4\xEF\xBA\x91\xEF\xBA\x83", "\xEF\xBA\xAE\xEF\xBB\x94\xEF\xBA\xBB\xEF\xBA\x83", "\xEF\xBB\xB1\xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBB\xAD", "\xEF\xBB\xB1\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBA\xB3", "\xEF\xBB\xB2\xEF\xBB\x9F\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBA\x97\xEF\xBA\xAE\xEF\xBA\x91", "\xEF\xBA\xB1\xEF\xBB\xAE\xEF\xBB\x9C\xEF\xBB\x8C\xEF\xBB\xA3 \xEF\xBA\xBE\xEF\xBB\xB4\xEF\xBA\x91\xEF\xBA\x83", "Matrix", "Metro 2033", "GTA (Miami)", "Fallout (Pip-Boy)", "Umbrella Corp.", "New Year" }, // AR
+  { "\xEF\xAF\xBD\xEF\xAE\x95\xEF\xBB\xA7\xEF\xBA\xAD", "\xEF\xBA\xB0\xEF\xBB\xA3\xEF\xBA\xAE\xEF\xBB\x97", "\xEF\xBA\xB0\xEF\xBA\x92\xEF\xBA\xB3", "\xEF\xAF\xBD\xEF\xBA\x91\xEF\xBA\x81", "\xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBB\x94\xEF\xBA\xB3", "\xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBA\xAF", "\xEF\xAF\xBD\xEF\xBA\x97\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBA\xBB", "\xEF\xAF\xBC\xEF\xBA\x8D\xEF\xBB\xA9\xEF\xBA\xAF\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xAF\xBF\xEF\xBB\x93", "\xEF\xAF\xBD\xEF\xBA\xA0\xEF\xBB\xA7\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xA7", "\xEF\xBA\xB1\xEF\xBB\xAE\xEF\xAE\x91\xEF\xBB\x8C\xEF\xBB\xA3 \xEF\xBA\xAA\xEF\xAF\xBF\xEF\xBB\x94\xEF\xBA\xB3", "Matrix", "Metro 2033", "GTA (Miami)", "Fallout (Pip-Boy)", "Umbrella Corp.", "New Year" }, // FA
+  { "\xD7\x99\xD7\xA0\xD7\x95\xD7\xA2\xD7\x91\xD7\xA6", "\xD7\x9D\xD7\x95\xD7\x93\xD7\x90", "\xD7\xA7\xD7\x95\xD7\xA8\xD7\x99", "\xD7\x9C\xD7\x95\xD7\x97\xD7\x9B", "\xD7\x9F\xD7\x91\xD7\x9C", "\xD7\x91\xD7\x95\xD7\x94\xD7\xA6", "\xD7\x93\xD7\x95\xD7\xA8\xD7\x95", "\xD7\x9F\xD7\x90\xD7\x99\xD7\xA6", "\xD7\x9D\xD7\x95\xD7\xAA\xD7\x9B", "\xD7\x9A\xD7\x95\xD7\xA4\xD7\x94 \xD7\x9F\xD7\x91\xD7\x9C", "Matrix", "Metro 2033", "GTA (Miami)", "Fallout (Pip-Boy)", "Umbrella Corp.", "New Year" }, // HE
+  { "Couleur", "Rouge", "Vert", "Bleu", "Blanc", "Jaune", "Rose", "Cyan", "Orange", "Blanc inv.", "Matrix", "Metro 2033", "GTA (Miami)", "Fallout (Pip-Boy)", "Umbrella Corp.", "Nouvel An" }, // FR
+  { "Farbig", "Rot", "Gr\xC3\xBCn", "Blau", "Wei\xC3\x9F", "Gelb", "Rosa", "Cyan", "Orange", "Wei\xC3\x9F inv.", "Matrix", "Metro 2033", "GTA (Miami)", "Fallout (Pip-Boy)", "Umbrella Corp.", "Neujahrsthema" }, // DE
+  { "Colore", "Rosso", "Verde", "Blu", "Bianco", "Giallo", "Rosa", "Ciano", "Arancio", "Bianco inv.", "Matrix", "Metro 2033", "GTA (Miami)", "Fallout (Pip-Boy)", "Umbrella Corp.", "Capodanno" }, // IT
+  { "Color", "Rojo", "Verde", "Azul", "Blanco", "Amarillo", "Rosa", "Cian", "Naranja", "Blanco inv.", "Matrix", "Metro 2033", "GTA (Miami)", "Fallout (Pip-Boy)", "Umbrella Corp.", "A\xC3\xB1o Nuevo" }, // ES
+  { "Kolor", "Czerwony", "Zielony", "Niebieski", "Bia\xC5\x82y", "\xC5\xBB\xC3\xB3\xC5\x82ty", "R\xC3\xB3\xC5\xBCowy", "B\xC5\x82\xC4\x99kitny", "Pomara\xC5\x84""cz.", "Bia\xC5\x82y odwr.", "Matrix", "Metro 2033", "GTA (Miami)", "Fallout (Pip-Boy)", "Umbrella Corp.", "Nowy Rok" }, // PL
 };
 
 enum UiStrId : uint8_t {
@@ -2905,7 +3069,7 @@ void setSpeakerAmpPower(bool enable) {
 
 // Keep MAX98357A DLDO1 powered only while an audio playback engine is active
 void updateSpeakerAmpPower() {
-  bool needSpeaker = (sndGenPlaying || alertAudioPlaying || cwAudioPlaying || dtmfTablePlaying);
+  bool needSpeaker = (sndGenPlaying || alertAudioPlaying || cwAudioPlaying || dtmfTablePlaying || gameSfxPlaying);
   if (needSpeaker != speakerAmpPowered) {
     setSpeakerAmpPower(needSpeaker);
   }
@@ -2925,7 +3089,7 @@ void applyAxp2101PowerSettings() {
   ldoEn = (uint8_t)(ldoEn | AXP2101_LDO0_ACTIVE_BASE_MASK);
   if (settingPowerGps)  ldoEn |= AXP2101_LDO0_BLDO1_GPS_MASK;  else ldoEn &= (uint8_t)(~AXP2101_LDO0_BLDO1_GPS_MASK);  // BLDO1 (bit 4): GPS
   if (settingPowerLora) ldoEn |= AXP2101_LDO0_ALDO4_LORA_MASK; else ldoEn &= (uint8_t)(~AXP2101_LDO0_ALDO4_LORA_MASK); // ALDO4 (bit 3): LoRa
-  bool needSpeaker = (sndGenPlaying || alertAudioPlaying || cwAudioPlaying || dtmfTablePlaying);
+  bool needSpeaker = (sndGenPlaying || alertAudioPlaying || cwAudioPlaying || dtmfTablePlaying || gameSfxPlaying);
   if (needSpeaker)      ldoEn |= AXP2101_LDO0_DLDO1_SPK_MASK;  else ldoEn &= (uint8_t)(~AXP2101_LDO0_DLDO1_SPK_MASK);  // DLDO1 (bit 7): Speaker
   speakerAmpPowered = needSpeaker;
   writeRegI2C(Wire, AXP2101_ADDR, 0x90, ldoEn);
@@ -3047,15 +3211,19 @@ void stopTouchVibrationNow() {
 
 extern bool nasaEpicLoading;
 extern bool nasaEpicFetchPending;
+extern bool osmLoading;
+extern bool osmFetchPending;
+extern bool testWatchVibActive;
 
 // Start a short non-blocking haptic pulse on screen touch (DRV2605L RTP)
 void triggerTouchVibration() {
-  if (!settingTouchVibration || sosActive) return;
+  if (!settingTouchVibration || sosActive || testWatchVibActive) return;
   if (currentScreen == SCREEN_WIFI_CONNECT && wifiView == WIFI_VIEW_SCANNING) return;
   if (currentScreen == SCREEN_BT_SCAN && (btView == BT_VIEW_SCANNING || btScanPending || btScanRunning)) return;
   if (currentScreen == SCREEN_WEATHER && (weatherView == WEATHER_VIEW_LOADING || weatherFetchPending)) return;
   if (currentScreen == SCREEN_SUN_ACTIVITY && (sunView == SUN_VIEW_LOADING || sunFetchPending)) return;
   if (currentScreen == SCREEN_NASA_EPIC && (nasaEpicLoading || nasaEpicFetchPending)) return;
+  if (currentScreen == SCREEN_OPENSTREETMAP && (osmLoading || osmFetchPending)) return;
   setMotorVibrate(true);
   touchVibActive = true;
   touchVibEndMs  = millis() + TOUCH_VIB_DURATION_MS;
@@ -3063,7 +3231,7 @@ void triggerTouchVibration() {
 
 // End touch vibration pulse after TOUCH_VIB_DURATION_MS
 void updateTouchVibration() {
-  if (sosActive) return;
+  if (sosActive || testWatchVibActive) return;
   if (touchVibActive && (int32_t)(millis() - touchVibEndMs) >= 0) {
     setMotorVibrate(false);
     touchVibActive = false;
@@ -3197,8 +3365,8 @@ bool readBatteryCharging() {
   uint8_t st2 = readRegI2C(Wire, AXP2101_ADDR, 0x01);
   bool vbusGood = ((st1 & 0x20) != 0);
   uint8_t chgDir = (uint8_t)((st2 >> 5) & 0x03); // 1 = Charging
-  uint8_t chgState = (uint8_t)(st2 & 0x07);      // 0..3 = Tri/Pre/CC/CV active charging
-  return vbusGood && (chgDir == 1 || chgState <= 3);
+  uint8_t chgState = (uint8_t)(st2 & 0x07);      // 0..4 = Tri/Pre/CC/CV/Done on USB VBUS
+  return vbusGood && (chgDir == 1 || chgState <= 4);
 }
 
 // Read 14-bit AXP2101 PMU ADC channel (1 mV/LSB)
@@ -3830,15 +3998,24 @@ void drawMenuPage4IconSymbol(int8_t index, int16_t cx, int16_t cy) {
       canvas.fillRoundRect(cx + 4, cy + 3, 7, 4, 1, COLOR_GREEN);
       break;
     }
-    case 6: { // Tetris: multicolored tetromino blocks
-      canvas.fillRect(cx - 9, cy + 4, 5, 5, COLOR_ACCENT);
-      canvas.fillRect(cx - 3, cy + 4, 5, 5, COLOR_ACCENT);
-      canvas.fillRect(cx + 3, cy + 4, 5, 5, COLOR_WARN);
-      canvas.fillRect(cx + 3, cy - 2, 5, 5, COLOR_WARN);
-      canvas.fillRect(cx - 9, cy - 2, 5, 5, COLOR_GREEN);
-      canvas.fillRect(cx - 3, cy - 2, 5, 5, 0xF81F);
-      canvas.fillRect(cx - 3, cy - 8, 5, 5, 0xF81F);
-      canvas.fillRect(cx + 3, cy - 8, 5, 5, 0xFFE0);
+    case 6: { // Test watch: smartwatch diagnostic body with green check + RGB bar
+      // Straps
+      canvas.fillRect(cx - 5, cy - 12, 10, 4, COLOR_SUBTEXT);
+      canvas.fillRect(cx - 5, cy + 8, 10, 4, COLOR_SUBTEXT);
+      // Watch case
+      canvas.fillRoundRect(cx - 9, cy - 8, 18, 16, 3, COLOR_BG);
+      canvas.drawRoundRect(cx - 9, cy - 8, 18, 16, 3, COLOR_ACCENT);
+      // Side crown
+      canvas.fillRect(cx + 9, cy - 3, 2, 6, COLOR_TEXT);
+      // Green diagnostic checkmark inside display
+      canvas.drawLine(cx - 5, cy, cx - 1, cy + 4, COLOR_GREEN);
+      canvas.drawLine(cx - 1, cy + 4, cx + 6, cy - 4, COLOR_GREEN);
+      canvas.drawLine(cx - 5, cy + 1, cx - 1, cy + 5, COLOR_GREEN);
+      canvas.drawLine(cx - 1, cy + 5, cx + 6, cy - 3, COLOR_GREEN);
+      // Mini RGB bar at bottom of watch face
+      canvas.fillRect(cx - 6, cy + 5, 4, 2, TFT_RED);
+      canvas.fillRect(cx - 2, cy + 5, 4, 2, TFT_GREEN);
+      canvas.fillRect(cx + 2, cy + 5, 4, 2, TFT_BLUE);
       break;
     }
     case 7: { // Paint: artist palette with paint dots and brush
@@ -4275,6 +4452,164 @@ void drawMenuPage7IconSymbol(int8_t index, int16_t cx, int16_t cy) {
       canvas.fillRect(cx - 2, cy + 7, 4, 2, 0x07E0);
       break;
     }
+    case 6: { // Tetris: multicolored tetromino blocks
+      canvas.fillRect(cx - 9, cy + 4, 5, 5, COLOR_ACCENT);
+      canvas.fillRect(cx - 3, cy + 4, 5, 5, COLOR_ACCENT);
+      canvas.fillRect(cx + 3, cy + 4, 5, 5, COLOR_WARN);
+      canvas.fillRect(cx + 3, cy - 2, 5, 5, COLOR_WARN);
+      canvas.fillRect(cx - 9, cy - 2, 5, 5, COLOR_GREEN);
+      canvas.fillRect(cx - 3, cy - 2, 5, 5, 0xF81F);
+      canvas.fillRect(cx - 3, cy - 8, 5, 5, 0xF81F);
+      canvas.fillRect(cx + 3, cy - 8, 5, 5, 0xFFE0);
+      break;
+    }
+    case 7: { // Wastelad: Pip-Boy phosphor green CRT frame + RPG hero with blade & shield
+      uint16_t crtBg = 0x0142;
+      uint16_t crtFg = 0x1FE8;
+      canvas.fillRoundRect(cx - 12, cy - 11, 24, 22, 3, crtBg);
+      canvas.drawRoundRect(cx - 12, cy - 11, 24, 22, 3, crtFg);
+      // Hero head + hair tuft
+      canvas.fillCircle(cx - 1, cy - 4, 4, crtFg);
+      canvas.drawLine(cx - 4, cy - 8, cx + 2, cy - 9, 0xFEA0);
+      // Hero torso & boots
+      canvas.fillRect(cx - 4, cy + 1, 6, 6, crtFg);
+      canvas.fillRect(cx - 4, cy + 7, 2, 2, crtFg);
+      canvas.fillRect(cx, cy + 7, 2, 2, crtFg);
+      // Shield on left, blade on right
+      canvas.fillRoundRect(cx - 9, cy, 4, 6, 1, 0x0589);
+      canvas.drawLine(cx + 4, cy + 3, cx + 9, cy - 5, 0xFEA0);
+      canvas.drawLine(cx + 5, cy + 3, cx + 10, cy - 5, 0xFEA0);
+      break;
+    }
+    case 8: { // Atomic Command: Pip-Boy radar sky + incoming ICBM trails + airburst & dome
+      uint16_t crtBg = 0x0142;
+      uint16_t crtFg = 0x1FE8;
+      canvas.fillRoundRect(cx - 12, cy - 11, 24, 22, 3, crtBg);
+      canvas.drawRoundRect(cx - 12, cy - 11, 24, 22, 3, crtFg);
+      // Incoming missile trails
+      canvas.drawLine(cx - 9, cy - 9, cx - 2, cy - 2, 0xF9A6);
+      canvas.drawLine(cx + 8, cy - 9, cx + 3, cy - 1, 0xFEA0);
+      // Airburst intercept blast
+      canvas.drawCircle(cx - 1, cy - 2, 4, crtFg);
+      canvas.fillCircle(cx - 1, cy - 2, 2, 0xFEA0);
+      // Horizon + Vault battery + monuments
+      canvas.drawFastHLine(cx - 10, cy + 7, 20, crtFg);
+      canvas.fillRect(cx - 9, cy + 3, 3, 4, crtFg);
+      canvas.fillRect(cx + 6, cy + 2, 3, 5, crtFg);
+      canvas.fillTriangle(cx - 4, cy + 7, cx + 4, cy + 7, cx, cy + 2, crtFg);
+      break;
+    }
+  }
+}
+
+// Draw page-8 icons (Zeta Invaders, Grognak & the Ruby Ruins, Automatron, Nuka Tapper)
+void drawMenuPage8IconSymbol(int8_t index, int16_t cx, int16_t cy) {
+  switch (index) {
+    case 0: { // Zeta Invaders: Pip-Boy CRT frame + Zetan saucer & laser bolt
+      uint16_t crtBg = 0x0142;
+      uint16_t crtFg = 0x1FE8;
+      canvas.fillRoundRect(cx - 12, cy - 11, 24, 22, 3, crtBg);
+      canvas.drawRoundRect(cx - 12, cy - 11, 24, 22, 3, crtFg);
+      // Zetan UFO saucer
+      canvas.fillRoundRect(cx - 5, cy - 7, 10, 4, 2, 0xFEA0);
+      canvas.fillRoundRect(cx - 9, cy - 4, 18, 4, 2, crtFg);
+      canvas.fillRect(cx - 5, cy - 3, 2, 2, crtBg);
+      canvas.fillRect(cx - 1, cy - 3, 2, 2, 0xFB2C);
+      canvas.fillRect(cx + 3, cy - 3, 2, 2, crtBg);
+      // Laser bolt & cannon
+      canvas.fillRect(cx - 1, cy + 1, 2, 4, 0xFEA0);
+      canvas.fillRect(cx - 5, cy + 6, 10, 3, crtFg);
+      canvas.fillRect(cx - 2, cy + 4, 4, 2, crtFg);
+      break;
+    }
+    case 1: { // Grognak & the Ruby Ruins: Pip-Boy CRT frame + battle axe & glowing ruby
+      uint16_t crtBg = 0x0142;
+      uint16_t crtFg = 0x1FE8;
+      canvas.fillRoundRect(cx - 12, cy - 11, 24, 22, 3, crtBg);
+      canvas.drawRoundRect(cx - 12, cy - 11, 24, 22, 3, crtFg);
+      // Double-headed barbarian battle axe
+      canvas.drawLine(cx - 6, cy + 8, cx + 6, cy - 7, 0xFEA0);
+      canvas.drawLine(cx - 5, cy + 8, cx + 7, cy - 7, 0xFEA0);
+      canvas.fillTriangle(cx + 1, cy - 4, cx + 8, cy - 9, cx + 9, cy - 1, crtFg);
+      canvas.fillTriangle(cx + 1, cy - 4, cx - 4, cy - 9, cx - 2, cy - 1, crtFg);
+      // Glowing Ruby gem
+      canvas.fillTriangle(cx - 5, cy + 1, cx - 9, cy + 5, cx - 1, cy + 5, 0xFB2C);
+      canvas.fillTriangle(cx - 5, cy + 9, cx - 9, cy + 5, cx - 1, cy + 5, 0xFEA0);
+      break;
+    }
+    case 2: { // Automatron: Pip-Boy CRT frame + Mechanist robot dome & laser eye
+      uint16_t crtBg = 0x0142;
+      uint16_t crtFg = 0x1FE8;
+      canvas.fillRoundRect(cx - 12, cy - 11, 24, 22, 3, crtBg);
+      canvas.drawRoundRect(cx - 12, cy - 11, 24, 22, 3, crtFg);
+      // Antenna
+      canvas.drawFastVLine(cx, cy - 9, 4, 0xFEA0);
+      canvas.fillCircle(cx, cy - 9, 1, 0xFB2C);
+      // Robot head & visor
+      canvas.fillRoundRect(cx - 6, cy - 5, 12, 8, 2, crtFg);
+      canvas.fillRect(cx - 4, cy - 3, 8, 3, crtBg);
+      canvas.fillRect(cx - 2, cy - 2, 4, 2, 0xFB2C);
+      // Torso & twin claws
+      canvas.fillRect(cx - 5, cy + 4, 10, 4, 0xFEA0);
+      canvas.drawFastHLine(cx - 9, cy + 5, 4, crtFg);
+      canvas.drawFastHLine(cx + 5, cy + 5, 4, crtFg);
+      break;
+    }
+    case 3: { // Nuka Tapper: Pip-Boy CRT frame + Nuka-Cola rocket bottle & bar counter
+      uint16_t crtBg = 0x0142;
+      uint16_t crtFg = 0x1FE8;
+      canvas.fillRoundRect(cx - 12, cy - 11, 24, 22, 3, crtBg);
+      canvas.drawRoundRect(cx - 12, cy - 11, 24, 22, 3, crtFg);
+      // Nuka-Cola bottle silhouette
+      canvas.fillRect(cx - 2, cy - 8, 4, 3, 0xFFFF);
+      canvas.fillRoundRect(cx - 4, cy - 5, 8, 9, 2, 0xFEA0);
+      canvas.fillRect(cx - 3, cy - 2, 6, 3, 0xFB2C);
+      // Fins + bar counter
+      canvas.drawPixel(cx - 5, cy + 3, crtFg);
+      canvas.drawPixel(cx + 4, cy + 3, crtFg);
+      canvas.fillRect(cx - 9, cy + 5, 18, 3, crtFg);
+      break;
+    }
+    case 4: { // OpenStreetMap: folded street map + roads + red location pin
+      // Three-panel folded paper map
+      canvas.fillRect(cx - 12, cy - 8, 8, 17, 0xDF1B);
+      canvas.fillRect(cx - 4,  cy - 6, 8, 17, 0xCE79);
+      canvas.fillRect(cx + 4,  cy - 8, 8, 17, 0xDF1B);
+      canvas.drawRect(cx - 12, cy - 8, 8, 17, 0x4A69);
+      canvas.drawRect(cx - 4,  cy - 6, 8, 17, 0x4A69);
+      canvas.drawRect(cx + 4,  cy - 8, 8, 17, 0x4A69);
+      // Park patch & river/road strokes
+      canvas.fillRect(cx - 10, cy - 5, 5, 6, 0x5E6B);
+      canvas.drawLine(cx - 11, cy + 4, cx + 11, cy - 3, 0xFD60);
+      canvas.drawLine(cx - 4, cy + 8, cx + 6, cy - 6, 0x05BF);
+      // Red location pin at center-top
+      canvas.fillCircle(cx + 1, cy - 5, 4, COLOR_RED);
+      canvas.fillTriangle(cx - 2, cy - 3, cx + 4, cy - 3, cx + 1, cy + 3, COLOR_RED);
+      canvas.fillCircle(cx + 1, cy - 5, 1, TFT_WHITE);
+      break;
+    }
+    case 5: { // TV Out: retro CRT television with rabbit-ear antennas, scanlines & yellow RCA jack
+      // Rabbit-ear V antennas
+      canvas.drawLine(cx - 2, cy - 8, cx - 8, cy - 13, COLOR_SUBTEXT);
+      canvas.drawLine(cx + 2, cy - 8, cx + 8, cy - 13, COLOR_SUBTEXT);
+      canvas.fillCircle(cx - 8, cy - 13, 1, COLOR_ACCENT);
+      canvas.fillCircle(cx + 8, cy - 13, 1, COLOR_ACCENT);
+      // CRT cabinet body
+      canvas.fillRoundRect(cx - 12, cy - 8, 24, 18, 3, 0x39E7);
+      canvas.drawRoundRect(cx - 12, cy - 8, 24, 18, 3, COLOR_TEXT);
+      // Monochrome composite screen with scanlines
+      canvas.fillRoundRect(cx - 9, cy - 5, 14, 12, 2, 0x0841);
+      canvas.drawFastHLine(cx - 8, cy - 2, 12, COLOR_GREEN);
+      canvas.drawFastHLine(cx - 8, cy + 1, 10, COLOR_ACCENT);
+      canvas.drawFastHLine(cx - 8, cy + 4, 12, COLOR_GREEN);
+      // Right-side yellow RCA composite video dot & tuning dial
+      canvas.fillCircle(cx + 8, cy - 2, 2, 0xFFE0);
+      canvas.fillCircle(cx + 8, cy + 4, 2, COLOR_SUBTEXT);
+      // Stand feet
+      canvas.fillRect(cx - 8, cy + 10, 4, 2, COLOR_SUBTEXT);
+      canvas.fillRect(cx + 4, cy + 10, 4, 2, COLOR_SUBTEXT);
+      break;
+    }
   }
 }
 
@@ -4282,53 +4617,110 @@ void drawMenuPage7IconSymbol(int8_t index, int16_t cx, int16_t cy) {
 // 7. COMMON UI ELEMENTS AND SCREEN RENDERING
 // ============================================================================
 
-// Top status bar (Wi-Fi icon left of time, HH:MM, and battery charge %)
+// Forward declarations for TV Out state & charging interlock (defined in app_tv_out.h)
+extern volatile bool tvOutEnabled;
+void stopTvOutMode();
+void enforceTvOutChargingSafety();
+
+// Top status bar: Wi-Fi, USB/TV port mode icon, HH:MM, ESP32 temp, and battery icon with % inside
 void drawTopStatusBar() {
   canvas.fillRect(0, 0, 240, 28, COLOR_TOPBAR);
 
-  // Wi-Fi status icon left of time (green = connected, gray crossed with red = disconnected)
+  // 1. Wi-Fi status icon (x = 40..54, green = connected, gray crossed with red = disconnected)
   bool wifiConnected = (WiFi.status() == WL_CONNECTED);
   uint16_t wifiCol = wifiConnected ? COLOR_GREEN : COLOR_SUBTEXT;
-  int16_t wx = 53;
+  int16_t wx = 47;
   int16_t wy = 20;
   canvas.fillCircle(wx, wy, 1, wifiCol);
-  canvas.drawArc(wx, wy, 5, 4, 225, 315, wifiCol);
-  canvas.drawArc(wx, wy, 9, 8, 225, 315, wifiCol);
-  canvas.drawArc(wx, wy, 13, 12, 225, 315, wifiCol);
+  canvas.drawArc(wx, wy, 4, 3, 225, 315, wifiCol);
+  canvas.drawArc(wx, wy, 7, 6, 225, 315, wifiCol);
+  canvas.drawArc(wx, wy, 10, 9, 225, 315, wifiCol);
   if (!wifiConnected) {
-    canvas.drawLine(wx - 9, wy - 12, wx + 9, wy + 2, COLOR_RED);
-    canvas.drawLine(wx - 8, wy - 12, wx + 10, wy + 2, COLOR_RED);
+    canvas.drawLine(wx - 7, wy - 10, wx + 7, wy + 1, COLOR_RED);
+    canvas.drawLine(wx - 6, wy - 10, wx + 8, wy + 1, COLOR_RED);
   }
 
-  char statusBuf[24];
-  snprintf(statusBuf, sizeof(statusBuf), "%02u:%02u  %u%%",
-           rtcTime.hour, rtcTime.minute, batteryPercent);
+  // 2. USB Serial / TV Out mode indicator icon (x = 57..80, y = 6..21)
+  if (tvOutEnabled) {
+    // Mini CRT TV icon with V-antennas + "TV" label
+    canvas.drawLine(69, 6, 65, 2, COLOR_GREEN);
+    canvas.drawLine(69, 6, 73, 2, COLOR_GREEN);
+    canvas.fillRoundRect(57, 6, 24, 16, 3, 0x0A43);
+    canvas.drawRoundRect(57, 6, 24, 16, 3, COLOR_GREEN);
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextDatum(middle_center);
+    canvas.setTextColor(COLOR_GREEN, 0x0A43);
+    canvas.drawString("TV", 69, 14);
+  } else {
+    // Mini USB plug icon with top prongs + "USB" label
+    canvas.fillRect(64, 4, 3, 2, COLOR_ACCENT);
+    canvas.fillRect(71, 4, 3, 2, COLOR_ACCENT);
+    canvas.fillRoundRect(57, 6, 24, 16, 3, COLOR_HEX_FILL);
+    canvas.drawRoundRect(57, 6, 24, 16, 3, COLOR_ACCENT);
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextDatum(middle_center);
+    canvas.setTextColor(COLOR_ACCENT, COLOR_HEX_FILL);
+    canvas.drawString("USB", 69, 14);
+  }
 
+  // 3. Current RTC time HH:MM (center x = 103, spans ~84..122)
+  char timeBuf[8];
+  snprintf(timeBuf, sizeof(timeBuf), "%02u:%02u", rtcTime.hour, rtcTime.minute);
   canvas.setTextDatum(middle_center);
   canvas.setFont(&fonts::Font2);
   canvas.setTextColor(COLOR_TEXT, COLOR_TOPBAR);
-  canvas.drawString(statusBuf, 118, 14);
+  canvas.drawString(timeBuf, 103, 14);
 
-  int16_t bx = 166, by = 9;
+  // 4. ESP32 internal die temperature (center x = 141, spans ~126..155)
+  int espTempInt = (int)lroundf(currentTempC);
+  if (espTempInt < -40) espTempInt = -40;
+  if (espTempInt > 150) espTempInt = 150;
+  uint16_t tempCol = (espTempInt >= 65) ? COLOR_RED
+                   : ((espTempInt >= 48) ? COLOR_WARN : COLOR_ACCENT);
+  char tNumBuf[8];
+  snprintf(tNumBuf, sizeof(tNumBuf), "%d", espTempInt);
+  int16_t numW   = (int16_t)(strlen(tNumBuf) * 6);
+  int16_t totalW = (int16_t)(numW + 4 + 6);
+  int16_t tx     = (int16_t)(141 - (totalW / 2));
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextDatum(middle_left);
+  canvas.setTextColor(tempCol, COLOR_TOPBAR);
+  canvas.drawString(tNumBuf, tx, 14);
+  canvas.drawCircle(tx + numW + 1, 11, 1, tempCol);
+  canvas.drawString("C", tx + numW + 4, 14);
+
+  // 5. Battery icon with charge % displayed inside (x = 160..195, y = 6..21)
+  int16_t bx = 160, by = 6;
   uint16_t batFrameCol = batteryCharging ? 0xFFE0 : COLOR_SUBTEXT;
-  canvas.drawRect(bx, by, 16, 10, batFrameCol);
-  canvas.fillRect(bx + 16, by + 3, 2, 4, batFrameCol);
-  int16_t fillW = (batteryPercent * 12) / 100;
-  uint16_t batColor = (batteryPercent > 20) ? COLOR_GREEN : COLOR_RED;
+  canvas.fillRect(bx + 1, by + 1, 31, 14, COLOR_BG);
+  canvas.drawRect(bx, by, 33, 16, batFrameCol);
+  canvas.fillRect(bx + 33, by + 4, 3, 8, batFrameCol);
+
+  int16_t fillW = (int16_t)(((int16_t)batteryPercent * 29) / 100);
+  uint16_t batFillCol = batteryCharging
+                        ? 0x04A2
+                        : ((batteryPercent > 20) ? 0x04A2 : 0x9000);
   if (fillW > 0) {
-    canvas.fillRect(bx + 2, by + 2, fillW, 6, batColor);
+    canvas.fillRect(bx + 2, by + 2, fillW, 12, batFillCol);
   }
-  // Lightning bolt overlay on battery icon while charging
+
+  // Percentage label centered inside the battery icon (transparent text background)
+  char batPctBuf[8];
+  snprintf(batPctBuf, sizeof(batPctBuf), "%u%%", (unsigned)batteryPercent);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.drawString(batPctBuf, bx + 16, by + 8);
+
+  // Compact charging lightning bolt on left edge of battery icon while charging
   if (batteryCharging) {
-    int16_t lx = bx + 8;
-    int16_t ly = by + 5;
-    // Dark outline for crisp contrast over the green battery fill
-    canvas.drawLine(lx + 2, ly - 5, lx - 2, ly, COLOR_BG);
+    int16_t lx = bx;
+    int16_t ly = by + 8;
+    canvas.drawLine(lx + 2, ly - 6, lx - 2, ly, COLOR_BG);
     canvas.drawLine(lx - 2, ly, lx + 2, ly, COLOR_BG);
-    canvas.drawLine(lx + 2, ly, lx - 2, ly + 5, COLOR_BG);
-    // Bright yellow lightning bolt (2 triangles)
-    canvas.fillTriangle(lx + 1, ly - 4, lx - 3, ly + 1, lx + 1, ly + 1, 0xFFE0);
-    canvas.fillTriangle(lx - 1, ly - 1, lx + 3, ly - 1, lx - 1, ly + 4, 0xFFE0);
+    canvas.drawLine(lx + 2, ly, lx - 2, ly + 6, COLOR_BG);
+    canvas.fillTriangle(lx + 1, ly - 5, lx - 3, ly + 1, lx + 1, ly + 1, 0xFFE0);
+    canvas.fillTriangle(lx - 1, ly - 1, lx + 3, ly - 1, lx - 1, ly + 5, 0xFFE0);
   }
 }
 
@@ -4468,27 +4860,280 @@ bool isMainMenuIconEnabled(uint8_t page, int8_t idx) {
     return false;
   }
   if (page == 6) {
-    if (idx >= 0 && idx <= 5) return true; // Chess, Checkers, Pac-Man, Arkanoid, Flappy Bird, Space Invaders
+    if (idx >= 0 && idx <= 8) return true; // Chess, Checkers, Pac-Man, Arkanoid, Flappy Bird, Space Invaders, Tetris, Wastelad, Atomic Command
+    return false;
+  }
+  if (page == 7) {
+    if (idx >= 0 && idx <= 3) return true; // Zeta Invaders, Grognak & the Ruby Ruins, Automatron, Nuka Tapper
+    if (idx == 4) return settingWifiEnabled; // OpenStreetMap requires Wi-Fi
+    if (idx == 5) return !batteryCharging;   // TV Out disabled while battery is charging
     return false;
   }
   return false;
 }
 
-// Draw main menu (7 pages of rounded hexagons with page navigation arrows)
-void drawMainMenuScreen() {
-  canvas.fillScreen(COLOR_BG);
-  drawTopStatusBar();
-  drawTopLeftArrowIcon();  // Left arrow for switching main menu pages
-  drawTopRightArrowIcon(); // Right arrow for switching main menu pages
+const char* PIPBOY_PAGE_TABS[MAIN_MENU_PAGE_COUNT] = {
+  "STAT", "NET", "DATA", "TOOLS", "RADIO", "SPEC", "GAMES", "HOLOS"
+};
+
+#define PIPBOY_VISIBLE_ROWS 5
+#define PIPBOY_ROW_Y0       52
+#define PIPBOY_ROW_PITCH    32
+#define PIPBOY_ROW_H        29
+
+uint8_t getPipBoyPageItemCount(uint8_t pageIdx) {
+  if (pageIdx >= MAIN_MENU_PAGE_COUNT) return 0;
+  uint8_t curLang = (settingUiLang < UI_LANG_COUNT) ? settingUiLang : UI_LANG_EN;
+  uint8_t cnt = 0;
+  for (uint8_t i = 0; i < 9; i++) {
+    if (UI_MENU_LABELS[curLang][pageIdx][i][0] != '\0') cnt++;
+  }
+  return cnt;
+}
+
+uint8_t getPipBoyMaxScroll(uint8_t pageIdx) {
+  uint8_t cnt = getPipBoyPageItemCount(pageIdx);
+  return (cnt > PIPBOY_VISIBLE_ROWS) ? (uint8_t)(cnt - PIPBOY_VISIBLE_ROWS) : 0;
+}
+
+// Draw single Pip-Boy Main Menu page shifted horizontally by xOffset (supports smooth swipe transitions)
+void drawMainMenuPipBoyPageContent(uint8_t pageIdx, int16_t xOffset, uint8_t scrollOff) {
+  if (xOffset <= -240 || xOffset >= 240) return;
+
+  const uint16_t PB_BG       = 0x0060; // Deep CRT phosphor black-green (#030E05)
+  const uint16_t PB_PANEL    = 0x00E1; // Terminal row background (#071D0C)
+  const uint16_t PB_BORDER   = 0x1B87; // Phosphor border (#1A7038)
+  const uint16_t PB_DIM      = 0x1326; // Disabled dim green (#166534)
+  const uint16_t PB_BRIGHT   = 0x46EC; // Bright Pip-Boy phosphor (#4ADE80)
+  const uint16_t PB_GLOW     = 0x8775; // Highlight glow (#86EFAC)
+  const uint16_t PB_AMBER    = 0xFE62; // Vault-Tec amber accent (#FACC15)
 
   uint8_t curLang = (settingUiLang < UI_LANG_COUNT) ? settingUiLang : UI_LANG_EN;
-  uint8_t pageIdx = (mainMenuPage < MAIN_MENU_PAGE_COUNT) ? (uint8_t)mainMenuPage : (uint8_t)(MAIN_MENU_PAGE_COUNT - 1);
+  if (pageIdx >= MAIN_MENU_PAGE_COUNT) pageIdx = (uint8_t)(MAIN_MENU_PAGE_COUNT - 1);
+  uint8_t prevPg  = (uint8_t)((pageIdx + MAIN_MENU_PAGE_COUNT - 1) % MAIN_MENU_PAGE_COUNT);
+  uint8_t nextPg  = (uint8_t)((pageIdx + 1) % MAIN_MENU_PAGE_COUNT);
+
+  uint8_t totalItems = getPipBoyPageItemCount(pageIdx);
+  uint8_t maxScroll  = getPipBoyMaxScroll(pageIdx);
+  if (scrollOff > maxScroll) scrollOff = maxScroll;
+
+  canvas.setClipRect(0, 26, 240, 214);
+
+  // Pip-Boy category tab header bar (y = 26..48)
+  canvas.fillRect(4 + xOffset, 26, 232, 22, PB_PANEL);
+  canvas.drawFastHLine(4 + xOffset, 48, 232, PB_BRIGHT);
+  canvas.drawFastVLine(4 + xOffset, 26, 22, PB_BRIGHT);
+  canvas.drawFastVLine(235 + xOffset, 26, 22, PB_BRIGHT);
+
+  // Active center tab bracket
+  canvas.fillRect(72 + xOffset, 26, 96, 22, 0x0A43);
+  canvas.drawRect(72 + xOffset, 26, 96, 22, PB_BRIGHT);
+  canvas.drawFastHLine(73 + xOffset, 48, 94, PB_BG); // Open bottom tab notch
+
+  char tabBuf[24];
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextDatum(middle_left);
+  canvas.setTextColor(PB_DIM, PB_PANEL);
+  snprintf(tabBuf, sizeof(tabBuf), "<%s", PIPBOY_PAGE_TABS[prevPg]);
+  canvas.drawString(tabBuf, 10 + xOffset, 37);
+
+  canvas.setFont(&fonts::Font2);
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(PB_GLOW, 0x0A43);
+  snprintf(tabBuf, sizeof(tabBuf), "%u:%s", (unsigned)(pageIdx + 1), PIPBOY_PAGE_TABS[pageIdx]);
+  canvas.drawString(tabBuf, 120 + xOffset, 37);
+
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextDatum(middle_right);
+  canvas.setTextColor(PB_DIM, PB_PANEL);
+  snprintf(tabBuf, sizeof(tabBuf), "%s>", PIPBOY_PAGE_TABS[nextPg]);
+  canvas.drawString(tabBuf, 230 + xOffset, 37);
+
+  // 5 large readable Pip-Boy terminal rows (y = 52..212, 32px pitch, 29px row height)
+  bool isEn = (curLang == UI_LANG_EN);
+  bool isUtf816Lang = (curLang == UI_LANG_ZH || curLang == UI_LANG_AR ||
+                       curLang == UI_LANG_FA || curLang == UI_LANG_HE);
+  for (uint8_t row = 0; row < PIPBOY_VISIBLE_ROWS; row++) {
+    uint8_t idx = (uint8_t)(scrollOff + row);
+    if (idx >= 9) break;
+    const char* labelText = UI_MENU_LABELS[curLang][pageIdx][idx];
+    if (labelText[0] == '\0') continue;
+
+    int16_t ry = (int16_t)(PIPBOY_ROW_Y0 + (int16_t)row * PIPBOY_ROW_PITCH);
+    bool isEnabled = isMainMenuIconEnabled(pageIdx, (int8_t)idx);
+    uint16_t rowBorder = isEnabled ? PB_BORDER : PB_DIM;
+    uint16_t rowText   = isEnabled ? PB_BRIGHT : PB_DIM;
+
+    canvas.fillRect(6 + xOffset, ry, 190, PIPBOY_ROW_H, PB_PANEL);
+    canvas.drawRect(6 + xOffset, ry, 190, PIPBOY_ROW_H, rowBorder);
+    canvas.fillRect(6 + xOffset, ry, 4, PIPBOY_ROW_H, isEnabled ? PB_BRIGHT : PB_DIM);
+
+    char numBuf[6];
+    snprintf(numBuf, sizeof(numBuf), "%02u", (unsigned)(idx + 1));
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextDatum(middle_left);
+    canvas.setTextColor(isEnabled ? PB_AMBER : PB_DIM, PB_PANEL);
+    canvas.drawString(numBuf, 13 + xOffset, ry + 15);
+
+    int16_t clipX0 = (int16_t)(36 + xOffset);
+    int16_t clipX1 = (int16_t)(clipX0 + (isEnabled ? 156 : 124));
+    if (clipX0 < 0) clipX0 = 0;
+    if (clipX1 > 240) clipX1 = 240;
+    if (clipX1 > clipX0) {
+      canvas.setClipRect(clipX0, ry + 1, (int16_t)(clipX1 - clipX0), PIPBOY_ROW_H - 2);
+      if (!isEn) {
+        drawUiText(labelText, 36 + xOffset, ry + 14, rowText, PB_PANEL, isUtf816Lang ? 1 : 2, 0, 1);
+      } else {
+        canvas.setFont(&fonts::Font2);
+        canvas.setTextDatum(middle_left);
+        canvas.setTextColor(rowText, PB_PANEL);
+        canvas.drawString(labelText, 36 + xOffset, ry + 15);
+      }
+      canvas.setClipRect(0, 26, 240, 214);
+    }
+
+    if (!isEnabled) {
+      canvas.setFont(&fonts::Font0);
+      canvas.setTextDatum(middle_right);
+      canvas.setTextColor(PB_DIM, PB_PANEL);
+      canvas.drawString("OFF", 192 + xOffset, ry + 15);
+    }
+  }
+
+  // Right-side Pip-Boy vertical scroll buttons & position track (x = 200..234, y = 52..209)
+  bool canUp   = (scrollOff > 0);
+  bool canDown = (scrollOff < maxScroll);
+
+  canvas.fillRoundRect(200 + xOffset, 52, 34, 46, 5, PB_PANEL);
+  canvas.drawRoundRect(200 + xOffset, 52, 34, 46, 5, canUp ? PB_BRIGHT : PB_DIM);
+  canvas.fillTriangle(217 + xOffset, 65, 207 + xOffset, 83, 227 + xOffset, 83, canUp ? PB_GLOW : PB_DIM);
+
+  uint8_t firstVis = (totalItems > 0) ? (uint8_t)(scrollOff + 1) : 0;
+  uint8_t lastVis  = (uint8_t)(scrollOff + PIPBOY_VISIBLE_ROWS);
+  if (lastVis > totalItems) lastVis = totalItems;
+  char rngBuf[12];
+  snprintf(rngBuf, sizeof(rngBuf), "%u-%u", (unsigned)firstVis, (unsigned)lastVis);
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(PB_AMBER, PB_BG);
+  canvas.drawString(rngBuf, 217 + xOffset, 111);
+
+  canvas.drawRect(212 + xOffset, 121, 10, 34, PB_BORDER);
+  if (maxScroll > 0) {
+    int16_t thumbH = 12;
+    int16_t travel = 32 - thumbH;
+    int16_t thumbY = (int16_t)(122 + ((int32_t)scrollOff * travel) / (int32_t)maxScroll);
+    canvas.fillRect(214 + xOffset, thumbY, 6, thumbH, PB_BRIGHT);
+  } else {
+    canvas.fillRect(214 + xOffset, 122, 6, 32, PB_DIM);
+  }
+
+  canvas.fillRoundRect(200 + xOffset, 163, 34, 46, 5, PB_PANEL);
+  canvas.drawRoundRect(200 + xOffset, 163, 34, 46, 5, canDown ? PB_BRIGHT : PB_DIM);
+  canvas.fillTriangle(217 + xOffset, 196, 207 + xOffset, 178, 227 + xOffset, 178, canDown ? PB_GLOW : PB_DIM);
+
+  // Bottom Vault-Tec status footer (y = 218..238)
+  canvas.drawFastHLine(4 + xOffset, 218, 232, PB_BRIGHT);
+  canvas.drawFastVLine(4 + xOffset, 218, 18, PB_BRIGHT);
+  canvas.drawFastVLine(235 + xOffset, 218, 18, PB_BRIGHT);
+  canvas.fillRect(5 + xOffset, 219, 230, 17, PB_PANEL);
+
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextDatum(middle_left);
+  canvas.setTextColor(PB_BRIGHT, PB_PANEL);
+  canvas.drawString("PIP-BOY 3000", 10 + xOffset, 228);
+
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(PB_AMBER, PB_PANEL);
+  snprintf(tabBuf, sizeof(tabBuf), "PG %u/%u", (unsigned)(pageIdx + 1), (unsigned)MAIN_MENU_PAGE_COUNT);
+  canvas.drawString(tabBuf, 132 + xOffset, 228);
+
+  canvas.setTextDatum(middle_right);
+  canvas.setTextColor(settingTouchSwipe ? PB_GLOW : PB_DIM, PB_PANEL);
+  canvas.drawString(settingTouchSwipe ? "SWP:ON" : "SWP:OFF", 230 + xOffset, 228);
+
+  canvas.clearClipRect();
+}
+
+// Draw Fallout Pip-Boy 3000 style Main Menu (with smooth horizontal swipe transition support)
+void drawMainMenuPipBoyScreen() {
+  const uint16_t PB_BG       = 0x0060; // Deep CRT phosphor black-green (#030E05)
+  const uint16_t PB_SCAN     = 0x00C1; // Subtle scanline tint (#061A0A)
+  const uint16_t PB_PANEL    = 0x00E1; // Terminal row background (#071D0C)
+  const uint16_t PB_BRIGHT   = 0x46EC; // Bright Pip-Boy phosphor (#4ADE80)
+
+  canvas.fillScreen(PB_BG);
+  for (int16_t sy = 26; sy < 240; sy += 4) {
+    canvas.drawFastHLine(0, sy, 240, PB_SCAN);
+  }
+
+  drawTopStatusBar();
+
+  // Top-left & top-right Pip-Boy page arrows (steady chrome above swipe viewport)
+  canvas.fillRoundRect(4, 3, 28, 20, 4, PB_PANEL);
+  canvas.drawRoundRect(4, 3, 28, 20, 4, PB_BRIGHT);
+  canvas.fillTriangle(12, 13, 22, 8, 22, 18, PB_BRIGHT);
+
+  canvas.fillRoundRect(208, 3, 28, 20, 4, PB_PANEL);
+  canvas.drawRoundRect(208, 3, 28, 20, 4, PB_BRIGHT);
+  canvas.fillTriangle(228, 13, 218, 8, 218, 18, PB_BRIGHT);
+
+  uint8_t basePage = mainMenuSwipeAnimActive ? mainMenuSwipeAnimFromPage : mainMenuPage;
+  if (basePage >= MAIN_MENU_PAGE_COUNT) basePage = (uint8_t)(MAIN_MENU_PAGE_COUNT - 1);
+  int16_t offX = (mainMenuSwipeDragging || mainMenuSwipeAnimActive) ? mainMenuSwipeOffsetX : 0;
+
+  if (offX == 0) {
+    drawMainMenuPipBoyPageContent(basePage, 0, pipBoyMenuScroll);
+  } else {
+    uint8_t neighborPage = (offX < 0)
+                             ? (uint8_t)((basePage + 1) % MAIN_MENU_PAGE_COUNT)
+                             : (uint8_t)((basePage + MAIN_MENU_PAGE_COUNT - 1) % MAIN_MENU_PAGE_COUNT);
+    if (mainMenuSwipeAnimActive && mainMenuSwipeAnimToPage != basePage) {
+      neighborPage = mainMenuSwipeAnimToPage;
+    }
+    int16_t neighborOffX = (offX < 0) ? (int16_t)(offX + 240) : (int16_t)(offX - 240);
+    drawMainMenuPipBoyPageContent(basePage, offX, pipBoyMenuScroll);
+    drawMainMenuPipBoyPageContent(neighborPage, neighborOffX, 0);
+  }
+}
+
+bool isMainMenuItemHit(uint8_t pageIdx, int8_t idx, int16_t x, int16_t y) {
+  if (idx < 0 || idx >= 9) return false;
+  uint8_t curLang = (settingUiLang < UI_LANG_COUNT) ? settingUiLang : UI_LANG_EN;
+  if (UI_MENU_LABELS[curLang][pageIdx][idx][0] == '\0') return false;
+
+  if (settingMenuDesign == MENU_DESIGN_PIPBOY) {
+    int8_t visRow = (int8_t)(idx - (int8_t)pipBoyMenuScroll);
+    if (visRow < 0 || visRow >= PIPBOY_VISIBLE_ROWS) return false;
+    int16_t ry = (int16_t)(PIPBOY_ROW_Y0 + (int16_t)visRow * PIPBOY_ROW_PITCH);
+    return (x >= 6 && x <= 196 && y >= ry && y < ry + PIPBOY_ROW_PITCH);
+  }
+
+  int16_t cx, cy;
+  getHexGridCenter(idx, cx, cy);
+  if (pageIdx >= 6) {
+    return (abs(x - cx) <= 32 && abs(y - (cy - 2)) <= 30);
+  }
+  int32_t dx = x - cx;
+  int32_t dy = y - (cy - 4);
+  return ((dx * dx + dy * dy) <= (28 * 28));
+}
+
+// Draw single Icons Main Menu page shifted horizontally by xOffset (supports smooth swipe transitions)
+void drawMainMenuIconsPageContent(uint8_t pageIdx, int16_t xOffset) {
+  if (xOffset <= -240 || xOffset >= 240) return;
+  uint8_t curLang = (settingUiLang < UI_LANG_COUNT) ? settingUiLang : UI_LANG_EN;
+  if (pageIdx >= MAIN_MENU_PAGE_COUNT) pageIdx = (uint8_t)(MAIN_MENU_PAGE_COUNT - 1);
+
+  canvas.setClipRect(0, 28, 240, 212);
   for (int8_t i = 0; i < 9; i++) {
     const char* labelText = UI_MENU_LABELS[curLang][pageIdx][i];
     if (labelText[0] == '\0') continue;
 
     int16_t cx, cy;
     getHexGridCenter(i, cx, cy);
+    cx = (int16_t)(cx + xOffset);
+    if (cx < -44 || cx > 284) continue;
 
     bool isEnabled     = isMainMenuIconEnabled(pageIdx, i);
     uint16_t fillCol   = isEnabled ? COLOR_HEX_ACTIVE : COLOR_HEX_FILL;
@@ -4496,28 +5141,117 @@ void drawMainMenuScreen() {
 
     drawRoundedHexagon(cx, cy - 4, 25, 5, fillCol, borderCol);
 
-    if (mainMenuPage == 0) {
+    if (pageIdx == 0) {
       drawMenuIconSymbol(i, cx, cy - 4);
-    } else if (mainMenuPage == 1) {
+    } else if (pageIdx == 1) {
       drawMenuPage2IconSymbol(i, cx, cy - 4);
-    } else if (mainMenuPage == 2) {
+    } else if (pageIdx == 2) {
       drawMenuPage3IconSymbol(i, cx, cy - 4);
-    } else if (mainMenuPage == 3) {
+    } else if (pageIdx == 3) {
       drawMenuPage4IconSymbol(i, cx, cy - 4);
-    } else if (mainMenuPage == 4) {
+    } else if (pageIdx == 4) {
       drawMenuPage5IconSymbol(i, cx, cy - 4);
-    } else if (mainMenuPage == 5) {
+    } else if (pageIdx == 5) {
       drawMenuPage6IconSymbol(i, cx, cy - 4);
-    } else {
+    } else if (pageIdx == 6) {
       drawMenuPage7IconSymbol(i, cx, cy - 4);
+    } else {
+      drawMenuPage8IconSymbol(i, cx, cy - 4);
     }
 
     drawMenuLabel(labelText, cx, cy + 22, isEnabled ? COLOR_TEXT : COLOR_SUBTEXT);
   }
+  canvas.clearClipRect();
+}
+
+// Forward declaration required before Main Menu swipe animation helpers and app modules
+void renderCurrentScreen();
+
+// Start smooth horizontal ease-out swipe transition between Main Menu pages
+void startMainMenuSwipeAnim(uint8_t fromPage, uint8_t toPage, int16_t startOff, int16_t targetOff) {
+  mainMenuSwipeDragging       = false;
+  mainMenuSwipeAnimActive     = true;
+  mainMenuSwipeAnimFromPage   = fromPage;
+  mainMenuSwipeAnimToPage     = toPage;
+  mainMenuSwipeAnimStartOff   = startOff;
+  mainMenuSwipeAnimTargetOff  = targetOff;
+  mainMenuSwipeOffsetX        = startOff;
+  mainMenuSwipeAnimStartMs    = millis();
+  mainMenuSwipeLastDrawMs     = 0;
+  renderCurrentScreen();
+}
+
+// Step smooth Main Menu swipe animation (cubic ease-out) from loop()
+void updateMainMenuSwipeAnim() {
+  if (!mainMenuSwipeAnimActive) return;
+  if (currentScreen != SCREEN_MAIN_MENU || blState == BL_STATE_OFF) {
+    mainMenuPage = mainMenuSwipeAnimToPage;
+    mainMenuSwipeAnimActive = false;
+    mainMenuSwipeOffsetX = 0;
+    return;
+  }
+
+  uint32_t now = millis();
+  uint32_t elapsed = now - mainMenuSwipeAnimStartMs;
+  if (elapsed >= MAIN_MENU_SWIPE_ANIM_MS) {
+    if (mainMenuSwipeAnimToPage != mainMenuSwipeAnimFromPage) {
+      mainMenuPage = mainMenuSwipeAnimToPage;
+      pipBoyMenuScroll = 0;
+    }
+    mainMenuSwipeAnimActive = false;
+    mainMenuSwipeOffsetX = 0;
+    renderCurrentScreen();
+    return;
+  }
+
+  if (mainMenuSwipeLastDrawMs != 0 && (now - mainMenuSwipeLastDrawMs) < 16UL) return;
+  mainMenuSwipeLastDrawMs = now;
+
+  // Integer cubic ease-out: 1 - (1 - t)^3 in fixed-point [0..1024]
+  uint32_t t1024 = (elapsed * 1024UL) / MAIN_MENU_SWIPE_ANIM_MS;
+  uint32_t inv   = 1024UL - t1024;
+  uint32_t inv3  = (((inv * inv) >> 10) * inv) >> 10;
+  uint32_t ease  = 1024UL - inv3;
+  int32_t delta  = (int32_t)mainMenuSwipeAnimTargetOff - (int32_t)mainMenuSwipeAnimStartOff;
+  int16_t nextOff = (int16_t)(mainMenuSwipeAnimStartOff + (delta * (int32_t)ease) / 1024L);
+  if (nextOff != mainMenuSwipeOffsetX) {
+    mainMenuSwipeOffsetX = nextOff;
+    renderCurrentScreen();
+  }
+}
+
+// Draw main menu (Icons hex grid or Fallout Pip-Boy terminal across 8 pages with smooth swipe)
+void drawMainMenuScreen() {
+  if (settingMenuDesign == MENU_DESIGN_PIPBOY) {
+    drawMainMenuPipBoyScreen();
+    return;
+  }
+
+  canvas.fillScreen(COLOR_BG);
+  drawTopStatusBar();
+  drawTopLeftArrowIcon();  // Left arrow for switching main menu pages
+  drawTopRightArrowIcon(); // Right arrow for switching main menu pages
+
+  uint8_t basePage = mainMenuSwipeAnimActive ? mainMenuSwipeAnimFromPage : mainMenuPage;
+  if (basePage >= MAIN_MENU_PAGE_COUNT) basePage = (uint8_t)(MAIN_MENU_PAGE_COUNT - 1);
+  int16_t offX = (mainMenuSwipeDragging || mainMenuSwipeAnimActive) ? mainMenuSwipeOffsetX : 0;
+
+  if (offX == 0) {
+    drawMainMenuIconsPageContent(basePage, 0);
+  } else {
+    uint8_t neighborPage = (offX < 0)
+                             ? (uint8_t)((basePage + 1) % MAIN_MENU_PAGE_COUNT)
+                             : (uint8_t)((basePage + MAIN_MENU_PAGE_COUNT - 1) % MAIN_MENU_PAGE_COUNT);
+    if (mainMenuSwipeAnimActive && mainMenuSwipeAnimToPage != basePage) {
+      neighborPage = mainMenuSwipeAnimToPage;
+    }
+    int16_t neighborOffX = (offX < 0) ? (int16_t)(offX + 240) : (int16_t)(offX - 240);
+    drawMainMenuIconsPageContent(basePage, offX);
+    drawMainMenuIconsPageContent(neighborPage, neighborOffX);
+  }
 }
 
 // Forward declarations required by extracted app modules
-void renderCurrentScreen();
 void releaseBleRadioForWifi();
 void stopTouchVibrationNow();
 void drawTopRightModeBadge(const char* label, uint16_t borderCol);
@@ -4532,6 +5266,17 @@ uint8_t getBrightnessPwmFromPercent(uint8_t pct);
 uint8_t getFullBrightnessPwm();
 uint8_t getHalfBrightnessPwm();
 uint8_t findDisplayTimeOptionIdx(uint16_t sec);
+void applyUtcOffsetToDateTime(uint16_t year, uint8_t month, uint8_t day,
+                              uint8_t hour, uint8_t minute, uint8_t second,
+                              int8_t offsetHours, DateTimeRTC &out);
+bool syncClockFromGPS();
+bool syncClockFromNTP();
+void adjustClockField(int8_t delta);
+void drawClockSettingsScreen();
+void handleClockSettingsScreenTap(int16_t x, int16_t y);
+void updateClockScreen();
+void drawClockScreen();
+void handleClockScreenTap(int16_t x, int16_t y);
 void drawSettingsScreen();
 void handleSettingsScreenTap(int16_t x, int16_t y);
 void weatherFreePsramBuffers();
@@ -4720,16 +5465,23 @@ void invadersResetGame();
 void updateSpaceInvadersGame();
 void drawSpaceInvadersScreen();
 void handleSpaceInvadersScreenTap(int16_t x, int16_t y);
+void testWatchEnter();
+void testWatchStopAll();
+void updateTestWatch();
+void drawTestWatchScreen();
+void handleTestWatchScreenTap(int16_t x, int16_t y);
+void handleTestWatchTouchDrag(int16_t x, int16_t y);
+void handleTestWatchTouchRelease();
 
-// Extracted modules (61 headers: boot splash + all 60 app modules: Clock, Calc, Calendar, GPS, IR,
+// Extracted modules (62 headers: boot splash + all 61 app modules: Clock, Calc, Calendar, GPS, IR,
 // Step counter, Wi-Fi AP, NASA EPIC, Settings, Weather, GPS SDR, Lora SDR, Inclinometer,
 // Earth/Sat, Sun activity, DTMF table, DTMF decoder, Morze decoder, Wi-Fi connect, Wi-Fi list,
 // Wi-Fi analyzer, Wi-Fi info, Wi-Fi jam, Hosts scan, Temp. sensor, Accel. sensor, System info,
-// About firmware, Alarm, Stopwatch, Timer, Flashlight, SOS signal, Morse code, Tetris, Paint,
+// About firmware, Alarm, Stopwatch, Timer, Flashlight, SOS signal, Morse code, Test watch, Paint,
 // Accel. spectrometer, Bluetooth scan, Sound spectrometer, Sound generator, ASCII table,
 // Periodic table, Food e-additives, Standard Model, Bluetooth keyboard, Bluetooth presenter,
 // Bluetooth mouse, Color table, Resistor table, Voltage divider, Note chart, PCB trace width,
-// Wi-Fi SDR, Wi-Fi CSI, Chess, Checkers, Pac-Man, Arkanoid, Flappy Bird, Space Invaders)
+// Wi-Fi SDR, Wi-Fi CSI, Chess, Checkers, Pac-Man, Arkanoid, Flappy Bird, Space Invaders, Tetris)
 #include "boot_splash_manul.h"
 #include "app_clock.h"
 #include "app_calc.h"
@@ -4739,6 +5491,8 @@ void handleSpaceInvadersScreenTap(int16_t x, int16_t y);
 #include "app_step_counter.h"
 #include "app_wifi_ap.h"
 #include "app_nasa_epic.h"
+#include "app_openstreetmap.h"
+#include "app_tv_out.h"
 #include "app_settings.h"
 #include "app_weather.h"
 #include "app_gps_sdr.h"
@@ -4791,6 +5545,13 @@ void handleSpaceInvadersScreenTap(int16_t x, int16_t y);
 #include "app_arkanoid.h"
 #include "app_flappy_bird.h"
 #include "app_space_invaders.h"
+#include "app_test_watch.h"
+#include "app_wastelad.h"
+#include "app_atomic_command.h"
+#include "app_zeta_invaders.h"
+#include "app_grognak.h"
+#include "app_automatron.h"
+#include "app_nuka_tapper.h"
 
 // Earth/Sat functions extracted to app_earth_sat.h
 // Step counter functions extracted to app_step_counter.h
@@ -5068,6 +5829,7 @@ void updateWifiAutoAndConnect() {
       currentScreen != SCREEN_SUN_ACTIVITY &&
       currentScreen != SCREEN_WEATHER &&
       currentScreen != SCREEN_NASA_EPIC &&
+      currentScreen != SCREEN_OPENSTREETMAP &&
       (now - lastWifiAutoCheckMs >= WIFI_AUTO_CHECK_MS)) {
     lastWifiAutoCheckMs = now;
     WiFi.mode(WIFI_STA);
@@ -5266,8 +6028,47 @@ void drawUiText(const char* text, int16_t x, int16_t y, uint16_t fg, uint16_t bg
   canvas.setTextSize(1);
 }
 
-// Precompute 256-entry RGB565 LUT for monochrome & inverted interface styles (1..9)
+// Pure-integer 5-stop piecewise linear luminance ramp for thematic UI color styles (10..15)
+static void evalFiveStopThemeLut(uint16_t y, const uint8_t stops[5][3], uint16_t &r8, uint16_t &g8, uint16_t &b8) {
+  static const uint16_t yStops[5] = { 0, 52, 132, 206, 255 };
+  uint8_t seg = 3;
+  for (uint8_t i = 0; i < 4; i++) {
+    if (y <= yStops[i + 1]) {
+      seg = i;
+      break;
+    }
+  }
+  int32_t span = (int32_t)(yStops[seg + 1] - yStops[seg]);
+  int32_t dy   = (int32_t)(y - yStops[seg]);
+  int32_t rr   = (int32_t)stops[seg][0] + (((int32_t)stops[seg + 1][0] - (int32_t)stops[seg][0]) * dy) / span;
+  int32_t gg   = (int32_t)stops[seg][1] + (((int32_t)stops[seg + 1][1] - (int32_t)stops[seg][1]) * dy) / span;
+  int32_t bb   = (int32_t)stops[seg][2] + (((int32_t)stops[seg + 1][2] - (int32_t)stops[seg][2]) * dy) / span;
+  r8 = (uint16_t)((rr < 0) ? 0 : (rr > 255 ? 255 : rr));
+  g8 = (uint16_t)((gg < 0) ? 0 : (gg > 255 ? 255 : gg));
+  b8 = (uint16_t)((bb < 0) ? 0 : (bb > 255 ? 255 : bb));
+}
+
+// Precompute 256-entry RGB565 LUT for monochrome, inverted & thematic interface styles (1..15)
 void buildUiStyleLut(uint8_t style) {
+  static const uint8_t RAMP_MATRIX[5][3] = {
+    { 2, 8, 3 }, { 4, 30, 10 }, { 0, 168, 45 }, { 34, 255, 91 }, { 217, 255, 226 }
+  };
+  static const uint8_t RAMP_METRO[5][3] = {
+    { 13, 10, 8 }, { 38, 24, 14 }, { 184, 74, 20 }, { 255, 140, 36 }, { 255, 232, 182 }
+  };
+  static const uint8_t RAMP_GTA_MIAMI[5][3] = {
+    { 18, 6, 36 }, { 62, 16, 98 }, { 224, 40, 154 }, { 36, 229, 255 }, { 255, 244, 250 }
+  };
+  static const uint8_t RAMP_FALLOUT[5][3] = {
+    { 4, 16, 6 }, { 14, 52, 21 }, { 42, 199, 89 }, { 140, 240, 98 }, { 247, 242, 155 }
+  };
+  static const uint8_t RAMP_UMBRELLA[5][3] = {
+    { 10, 11, 14 }, { 34, 38, 46 }, { 188, 17, 34 }, { 244, 63, 94 }, { 255, 255, 255 }
+  };
+  static const uint8_t RAMP_NEW_YEAR[5][3] = {
+    { 6, 19, 40 }, { 15, 62, 54 }, { 200, 40, 50 }, { 255, 209, 102 }, { 245, 250, 255 }
+  };
+
   for (uint16_t y = 0; y < 256; y++) {
     uint16_t yLift = (uint16_t)(y + ((y * (255U - y)) >> 9));
     if (yLift > 255U) yLift = 255U;
@@ -5304,6 +6105,18 @@ void buildUiStyleLut(uint8_t style) {
     } else if (style == UI_STYLE_WHITE_INV) {
       uint16_t inv = (y <= 12U) ? 255U : (uint16_t)(255U - yLift);
       r8 = inv; g8 = inv; b8 = inv;
+    } else if (style == UI_STYLE_MATRIX) {
+      evalFiveStopThemeLut(y, RAMP_MATRIX, r8, g8, b8);
+    } else if (style == UI_STYLE_METRO) {
+      evalFiveStopThemeLut(y, RAMP_METRO, r8, g8, b8);
+    } else if (style == UI_STYLE_GTA_MIAMI) {
+      evalFiveStopThemeLut(y, RAMP_GTA_MIAMI, r8, g8, b8);
+    } else if (style == UI_STYLE_FALLOUT) {
+      evalFiveStopThemeLut(y, RAMP_FALLOUT, r8, g8, b8);
+    } else if (style == UI_STYLE_UMBRELLA) {
+      evalFiveStopThemeLut(y, RAMP_UMBRELLA, r8, g8, b8);
+    } else if (style == UI_STYLE_NEW_YEAR) {
+      evalFiveStopThemeLut(y, RAMP_NEW_YEAR, r8, g8, b8);
     }
     uint16_t rgb565 = (uint16_t)(((r8 & 0xF8U) << 8) | ((g8 & 0xFCU) << 3) | (b8 >> 3));
     uiStyleLutHi[y] = (uint8_t)(rgb565 >> 8);
@@ -5462,6 +6275,7 @@ void alertAudioTask(void* arg) {
 void startAlertRingtone(AlertRingtone tone) {
   stopSoundGenerator();
   stopCwToneAudio();
+  stopGameSfx();
   stopSoundSpectrometer();
   stopAlertRingtone();
 
@@ -5928,6 +6742,7 @@ void cwToneAudioTask(void* arg) {
 
 void startCwToneAudio(float freqHz, float gain) {
   stopSoundGenerator();
+  stopGameSfx();
   stopSoundSpectrometer();
   stopDtmfTablePlayback();
   stopDtmfDecoder();
@@ -6039,6 +6854,348 @@ void stopCwToneAudio() {
     i2s_channel_disable(cwTxChan);
     i2s_del_channel(cwTxChan);
     cwTxChan = NULL;
+  }
+#else
+  i2s_driver_uninstall(I2S_NUM_1);
+#endif
+  updateSpeakerAmpPower();
+}
+
+// ============================================================================
+// Non-blocking Arcade Game Chiptune SFX Engine (MAX98357A I2S_NUM_1, Core 0)
+// Honors settingSoundEnabled and settingSoundVolume (0..100%)
+// ============================================================================
+struct GameSfxStep {
+  uint16_t freqStart;
+  uint16_t freqEnd;
+  uint16_t durMs;
+  uint8_t wave; // 0=square, 1=triangle, 2=retro noise
+};
+
+struct GameSfxDef {
+  uint8_t count;
+  GameSfxStep steps[5];
+};
+
+static const GameSfxDef GAME_SFX_TABLE[SFX_COUNT] = {
+  { 0, { {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                               // 0: SFX_NONE
+  { 1, { {330, 520, 42, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 1: SFX_PAC_DOT
+  { 3, { {440, 587, 55, 0}, {587, 784, 55, 0}, {784, 1046, 85, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                // 2: SFX_PAC_POWER
+  { 3, { {523, 659, 45, 0}, {784, 988, 45, 0}, {1046, 1318, 80, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                               // 3: SFX_PAC_GHOST
+  { 4, { {784, 622, 85, 0}, {587, 440, 85, 0}, {392, 294, 95, 0}, {262, 130, 140, 0}, {0, 0, 0, 0} } },                                           // 4: SFX_PAC_DEATH
+  { 4, { {523, 523, 70, 0}, {659, 659, 70, 0}, {784, 784, 70, 0}, {1046, 1046, 140, 0}, {0, 0, 0, 0} } },                                         // 5: SFX_PAC_WIN
+  { 1, { {440, 620, 50, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 6: SFX_ARK_PADDLE
+  { 1, { {260, 220, 32, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 7: SFX_ARK_WALL
+  { 1, { {720, 960, 48, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 8: SFX_ARK_BRICK
+  { 3, { {523, 523, 55, 0}, {659, 659, 55, 0}, {1046, 1175, 95, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                               // 9: SFX_ARK_POWERUP
+  { 3, { {360, 260, 90, 0}, {240, 160, 110, 0}, {150, 95, 130, 2}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                // 10: SFX_ARK_LIFE_LOST
+  { 4, { {587, 587, 65, 0}, {740, 740, 65, 0}, {880, 880, 65, 0}, {1175, 1175, 145, 0}, {0, 0, 0, 0} } },                                         // 11: SFX_ARK_WIN
+  { 1, { {360, 740, 68, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 12: SFX_FLP_FLAP
+  { 2, { {988, 988, 55, 0}, {1318, 1318, 115, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                   // 13: SFX_FLP_SCORE
+  { 2, { {280, 120, 95, 2}, {180, 80, 135, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                      // 14: SFX_FLP_HIT
+  { 1, { {1280, 340, 75, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                          // 15: SFX_INV_SHOOT
+  { 2, { {420, 140, 70, 2}, {190, 90, 60, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 16: SFX_INV_HIT
+  { 3, { {880, 1175, 65, 1}, {1175, 880, 65, 1}, {1046, 1480, 95, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                             // 17: SFX_INV_UFO
+  { 1, { {145, 118, 38, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 18: SFX_INV_MARCH
+  { 3, { {300, 150, 95, 2}, {170, 95, 115, 2}, {110, 65, 130, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                 // 19: SFX_INV_PLAYER_HIT
+  { 4, { {440, 440, 65, 0}, {554, 554, 65, 0}, {659, 659, 65, 0}, {880, 880, 140, 0}, {0, 0, 0, 0} } },                                           // 20: SFX_INV_WIN
+  { 1, { {310, 340, 28, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 21: SFX_TET_MOVE
+  { 1, { {480, 660, 42, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 22: SFX_TET_ROTATE
+  { 1, { {210, 115, 48, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 23: SFX_TET_DROP
+  { 3, { {523, 523, 55, 0}, {659, 659, 55, 0}, {784, 880, 95, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                 // 24: SFX_TET_LINE
+  { 4, { {523, 523, 60, 0}, {659, 659, 60, 0}, {784, 784, 60, 0}, {1046, 1318, 150, 0}, {0, 0, 0, 0} } },                                         // 25: SFX_TET_TETRIS
+  { 4, { {440, 392, 90, 0}, {349, 311, 90, 0}, {294, 247, 100, 0}, {220, 147, 150, 0}, {0, 0, 0, 0} } },                                          // 26: SFX_TET_GAMEOVER
+  { 1, { {520, 640, 26, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 27: SFX_CHESS_SELECT
+  { 2, { {380, 240, 38, 1}, {210, 170, 24, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                      // 28: SFX_CHESS_MOVE
+  { 2, { {640, 320, 42, 0}, {240, 130, 55, 2}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                      // 29: SFX_CHESS_CAPTURE
+  { 2, { {880, 880, 65, 0}, {1175, 1175, 95, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                    // 30: SFX_CHESS_CHECK
+  { 2, { {440, 587, 40, 1}, {587, 784, 55, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                      // 31: SFX_CHESS_CASTLE
+  { 3, { {523, 659, 50, 0}, {659, 784, 50, 0}, {1046, 1318, 110, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                              // 32: SFX_CHESS_PROMO
+  { 4, { {523, 523, 65, 0}, {659, 659, 65, 0}, {784, 784, 65, 0}, {1046, 1046, 150, 0}, {0, 0, 0, 0} } },                                         // 33: SFX_CHESS_WIN
+  { 3, { {440, 349, 90, 0}, {311, 262, 95, 0}, {220, 147, 145, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                // 34: SFX_CHESS_LOSE
+  { 1, { {340, 260, 36, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 35: SFX_CHK_MOVE
+  { 2, { {520, 820, 45, 0}, {300, 180, 45, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                      // 36: SFX_CHK_CAPTURE
+  { 4, { {587, 587, 50, 0}, {740, 740, 50, 0}, {880, 880, 55, 0}, {1175, 1175, 115, 0}, {0, 0, 0, 0} } },                                         // 37: SFX_CHK_KING
+  { 4, { {523, 523, 65, 0}, {659, 659, 65, 0}, {784, 784, 65, 0}, {1046, 1046, 150, 0}, {0, 0, 0, 0} } },                                         // 38: SFX_CHK_WIN
+  { 3, { {392, 311, 90, 0}, {294, 220, 95, 0}, {196, 130, 145, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                // 39: SFX_CHK_LOSE
+  { 1, { {240, 310, 24, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 40: SFX_WST_STEP
+  { 2, { {620, 260, 45, 0}, {180, 95, 45, 2}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 41: SFX_WST_ATTACK
+  { 2, { {260, 140, 65, 2}, {150, 85, 80, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 42: SFX_WST_HIT
+  { 3, { {587, 587, 45, 0}, {784, 784, 45, 0}, {1175, 1175, 85, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                               // 43: SFX_WST_LOOT
+  { 4, { {440, 440, 55, 0}, {554, 554, 55, 0}, {659, 659, 55, 0}, {880, 1175, 130, 0}, {0, 0, 0, 0} } },                                          // 44: SFX_WST_LEVELUP
+  { 4, { {392, 330, 90, 0}, {294, 247, 90, 0}, {220, 175, 100, 0}, {165, 98, 150, 0}, {0, 0, 0, 0} } },                                           // 45: SFX_WST_GAMEOVER
+  { 1, { {980, 280, 65, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 46: SFX_ATC_FIRE
+  { 2, { {340, 110, 75, 2}, {150, 75, 70, 2}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 47: SFX_ATC_EXPLODE
+  { 3, { {240, 110, 95, 2}, {140, 75, 115, 2}, {95, 55, 125, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                  // 48: SFX_ATC_CITY_HIT
+  { 4, { {523, 523, 60, 0}, {659, 659, 60, 0}, {784, 784, 60, 0}, {1046, 1318, 135, 0}, {0, 0, 0, 0} } },                                         // 49: SFX_ATC_WAVE
+  { 4, { {330, 247, 95, 2}, {220, 165, 100, 2}, {147, 110, 115, 0}, {98, 55, 160, 2}, {0, 0, 0, 0} } },                                            // 50: SFX_ATC_GAMEOVER
+  { 1, { {1220, 420, 52, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                          // 51: SFX_ZET_SHOOT
+  { 2, { {420, 180, 55, 2}, {160, 95, 45, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 52: SFX_ZET_HIT
+  { 3, { {880, 1320, 48, 0}, {1320, 990, 48, 0}, {990, 1560, 85, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                              // 53: SFX_ZET_UFO
+  { 2, { {240, 115, 85, 2}, {130, 68, 95, 2}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 54: SFX_ZET_PLAYER_HIT
+  { 4, { {523, 523, 55, 0}, {659, 659, 55, 0}, {784, 784, 55, 0}, {1046, 1397, 130, 0}, {0, 0, 0, 0} } },                                         // 55: SFX_ZET_WAVE
+  { 4, { {370, 277, 90, 2}, {247, 185, 95, 2}, {165, 110, 110, 0}, {98, 55, 155, 2}, {0, 0, 0, 0} } },                                            // 56: SFX_ZET_GAMEOVER
+  { 1, { {210, 280, 24, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 57: SFX_GRG_STEP
+  { 2, { {540, 210, 48, 0}, {170, 88, 48, 2}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 58: SFX_GRG_ATTACK
+  { 2, { {250, 130, 68, 2}, {140, 80, 82, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 59: SFX_GRG_HIT
+  { 3, { {587, 587, 45, 0}, {880, 880, 45, 0}, {1318, 1318, 90, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                               // 60: SFX_GRG_LOOT
+  { 4, { {440, 440, 55, 0}, {554, 554, 55, 0}, {659, 659, 55, 0}, {880, 1318, 135, 0}, {0, 0, 0, 0} } },                                          // 61: SFX_GRG_LEVELUP
+  { 4, { {392, 311, 90, 0}, {277, 220, 95, 0}, {196, 147, 105, 0}, {130, 73, 155, 0}, {0, 0, 0, 0} } },                                           // 62: SFX_GRG_GAMEOVER
+  { 1, { {1180, 460, 46, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                          // 63: SFX_AUT_SHOOT
+  { 2, { {460, 175, 50, 2}, {165, 92, 46, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 64: SFX_AUT_HIT
+  { 3, { {659, 659, 44, 0}, {880, 880, 44, 0}, {1318, 1568, 95, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                               // 65: SFX_AUT_RESCUE
+  { 2, { {230, 110, 80, 2}, {125, 65, 90, 2}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 66: SFX_AUT_PLAYER_HIT
+  { 4, { {523, 523, 52, 0}, {659, 659, 52, 0}, {784, 784, 52, 0}, {1046, 1318, 125, 0}, {0, 0, 0, 0} } },                                         // 67: SFX_AUT_WAVE
+  { 4, { {349, 262, 90, 2}, {233, 175, 95, 2}, {156, 104, 110, 0}, {92, 52, 155, 2}, {0, 0, 0, 0} } },                                            // 68: SFX_AUT_GAMEOVER
+  { 1, { {320, 740, 48, 1}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                           // 69: SFX_NUK_POUR
+  { 2, { {587, 784, 46, 0}, {880, 1046, 62, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                     // 70: SFX_NUK_SERVE
+  { 2, { {784, 988, 38, 1}, {1175, 1175, 45, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                    // 71: SFX_NUK_CATCH
+  { 3, { {880, 880, 40, 0}, {1175, 1175, 40, 0}, {1568, 1568, 82, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                             // 72: SFX_NUK_TIP
+  { 2, { {260, 120, 85, 2}, {135, 72, 95, 2}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0} } },                                                       // 73: SFX_NUK_MISS
+  { 4, { {523, 523, 55, 0}, {659, 659, 55, 0}, {784, 784, 55, 0}, {1046, 1397, 130, 0}, {0, 0, 0, 0} } },                                         // 74: SFX_NUK_WAVE
+  { 4, { {370, 294, 88, 0}, {247, 185, 92, 0}, {165, 117, 105, 0}, {98, 58, 155, 2}, {0, 0, 0, 0} } }                                             // 75: SFX_NUK_GAMEOVER
+};
+
+TaskHandle_t gameSfxTaskHandle     = NULL;
+volatile bool gameSfxStopReq       = false;
+volatile uint8_t gameSfxPendingId  = SFX_NONE;
+volatile uint32_t gameSfxTriggerSeq = 0;
+#if ESP_IDF_VERSION_MAJOR >= 5
+i2s_chan_handle_t gameSfxTxChan    = NULL;
+#endif
+
+void gameSfxAudioTask(void* param) {
+  (void)param;
+  int16_t buf[SND_GEN_CHUNK_SAMPLES * 2];
+  uint32_t handledSeq = 0;
+  uint8_t curId       = SFX_NONE;
+  uint8_t stepIdx     = 0;
+  uint32_t stepSample = 0;
+  uint32_t stepTotal  = 0;
+  float phase         = 0.0f;
+  uint32_t lfsr       = 0xACE1UL;
+  uint32_t idleStartMs = millis();
+
+  while (!gameSfxStopReq) {
+    uint32_t seqNow = gameSfxTriggerSeq;
+    if (seqNow != handledSeq) {
+      handledSeq = seqNow;
+      uint8_t nextId = gameSfxPendingId;
+      if (nextId > SFX_NONE && nextId < SFX_COUNT && GAME_SFX_TABLE[nextId].count > 0) {
+        curId = nextId;
+        stepIdx = 0;
+        stepSample = 0;
+        stepTotal = ((uint32_t)GAME_SFX_TABLE[curId].steps[0].durMs * (uint32_t)SND_GEN_SAMPLE_RATE) / 1000UL;
+        if (stepTotal < 1UL) stepTotal = 1UL;
+        phase = 0.0f;
+        idleStartMs = millis();
+      }
+    }
+
+    if (!settingSoundEnabled || settingSoundVolume == 0) {
+      curId = SFX_NONE;
+    }
+
+    if (curId == SFX_NONE) {
+      if ((millis() - idleStartMs) >= 1200UL) {
+        break;
+      }
+      memset(buf, 0, sizeof(buf));
+    } else {
+      float volScale = ((float)settingSoundVolume / 100.0f) * 11500.0f;
+      const GameSfxDef& def = GAME_SFX_TABLE[curId];
+      for (uint16_t i = 0; i < SND_GEN_CHUNK_SAMPLES; i++) {
+        int16_t s = 0;
+        if (curId != SFX_NONE && stepIdx < def.count) {
+          const GameSfxStep& st = def.steps[stepIdx];
+          float progress = (float)stepSample / (float)stepTotal;
+          float freq = (float)st.freqStart + ((float)st.freqEnd - (float)st.freqStart) * progress;
+          if (freq < 40.0f) freq = 40.0f;
+          phase += freq / (float)SND_GEN_SAMPLE_RATE;
+          if (phase >= 1.0f) phase -= 1.0f;
+
+          float raw = 0.0f;
+          if (st.wave == 0) {
+            raw = (phase < 0.5f) ? 1.0f : -1.0f;
+          } else if (st.wave == 1) {
+            raw = (phase < 0.5f) ? (4.0f * phase - 1.0f) : (3.0f - 4.0f * phase);
+          } else {
+            uint32_t bit = ((lfsr >> 0) ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1UL;
+            lfsr = (lfsr >> 1) | (bit << 15);
+            float nVal = (lfsr & 1UL) ? 1.0f : -1.0f;
+            float sq = (phase < 0.5f) ? 1.0f : -1.0f;
+            raw = 0.65f * nVal + 0.35f * sq;
+          }
+
+          // Smooth short fade-out on tail of step to avoid clicks
+          float env = 1.0f;
+          if (progress > 0.80f) {
+            env = (1.0f - progress) * 5.0f;
+            if (env < 0.0f) env = 0.0f;
+          }
+          s = (int16_t)(raw * volScale * env);
+
+          stepSample++;
+          if (stepSample >= stepTotal) {
+            stepIdx++;
+            if (stepIdx < def.count) {
+              stepSample = 0;
+              stepTotal = ((uint32_t)def.steps[stepIdx].durMs * (uint32_t)SND_GEN_SAMPLE_RATE) / 1000UL;
+              if (stepTotal < 1UL) stepTotal = 1UL;
+            } else {
+              curId = SFX_NONE;
+              idleStartMs = millis();
+            }
+          }
+        }
+        buf[i * 2]     = s;
+        buf[i * 2 + 1] = s;
+      }
+    }
+
+    size_t written = 0;
+#if ESP_IDF_VERSION_MAJOR >= 5
+    if (gameSfxTxChan != NULL) {
+      i2s_channel_write(gameSfxTxChan, buf, sizeof(buf), &written, 40);
+    } else {
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+#else
+    i2s_write(I2S_NUM_1, buf, sizeof(buf), &written, pdMS_TO_TICKS(40));
+#endif
+  }
+
+  memset(buf, 0, sizeof(buf));
+  size_t written = 0;
+#if ESP_IDF_VERSION_MAJOR >= 5
+  if (gameSfxTxChan != NULL) {
+    i2s_channel_write(gameSfxTxChan, buf, sizeof(buf), &written, 20);
+    i2s_channel_disable(gameSfxTxChan);
+    i2s_del_channel(gameSfxTxChan);
+    gameSfxTxChan = NULL;
+  }
+#else
+  i2s_write(I2S_NUM_1, buf, sizeof(buf), &written, pdMS_TO_TICKS(20));
+  i2s_driver_uninstall(I2S_NUM_1);
+#endif
+
+  gameSfxPlaying    = false;
+  gameSfxTaskHandle = NULL;
+  updateSpeakerAmpPower();
+  vTaskDelete(NULL);
+}
+
+void playGameSfx(GameSfxId id) {
+  if (!settingSoundEnabled || settingSoundVolume == 0 || id == SFX_NONE || (uint8_t)id >= SFX_COUNT) {
+    return;
+  }
+  // Do not interrupt active system alarms or dedicated audio lab generators
+  if (sndGenPlaying || alertAudioPlaying || cwAudioPlaying || dtmfTablePlaying) {
+    return;
+  }
+
+  gameSfxPendingId = (uint8_t)id;
+  gameSfxTriggerSeq++;
+
+  if (gameSfxPlaying && gameSfxTaskHandle != NULL) {
+    return;
+  }
+
+  // Power ON MAX98357A speaker amplifier rail (AXP2101 DLDO1) for game SFX
+  setSpeakerAmpPower(true);
+
+#if ESP_IDF_VERSION_MAJOR >= 5
+  i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+  chanCfg.dma_desc_num  = 4;
+  chanCfg.dma_frame_num = SND_GEN_CHUNK_SAMPLES;
+  if (i2s_new_channel(&chanCfg, &gameSfxTxChan, NULL) != ESP_OK) {
+    gameSfxTxChan = NULL;
+    updateSpeakerAmpPower();
+    return;
+  }
+
+  i2s_std_config_t stdCfg;
+  memset(&stdCfg, 0, sizeof(stdCfg));
+  stdCfg.clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(SND_GEN_SAMPLE_RATE);
+  stdCfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+  stdCfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+  stdCfg.gpio_cfg.bclk = (gpio_num_t)SPK_I2S_BCK_PIN;
+  stdCfg.gpio_cfg.ws   = (gpio_num_t)SPK_I2S_WS_PIN;
+  stdCfg.gpio_cfg.dout = (gpio_num_t)SPK_I2S_DOUT_PIN;
+  stdCfg.gpio_cfg.din  = I2S_GPIO_UNUSED;
+
+  if (i2s_channel_init_std_mode(gameSfxTxChan, &stdCfg) != ESP_OK ||
+      i2s_channel_enable(gameSfxTxChan) != ESP_OK) {
+    i2s_del_channel(gameSfxTxChan);
+    gameSfxTxChan = NULL;
+    updateSpeakerAmpPower();
+    return;
+  }
+#else
+  i2s_config_t i2sCfg;
+  memset(&i2sCfg, 0, sizeof(i2sCfg));
+  i2sCfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
+  i2sCfg.sample_rate = SND_GEN_SAMPLE_RATE;
+  i2sCfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
+  i2sCfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
+  i2sCfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
+  i2sCfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
+  i2sCfg.dma_buf_count = 4;
+  i2sCfg.dma_buf_len = SND_GEN_CHUNK_SAMPLES;
+  i2sCfg.use_apll = false;
+  i2sCfg.tx_desc_auto_clear = true;
+
+  i2s_pin_config_t pinCfg;
+  memset(&pinCfg, 0, sizeof(pinCfg));
+  pinCfg.bck_io_num   = SPK_I2S_BCK_PIN;
+  pinCfg.ws_io_num    = SPK_I2S_WS_PIN;
+  pinCfg.data_out_num = SPK_I2S_DOUT_PIN;
+  pinCfg.data_in_num  = I2S_PIN_NO_CHANGE;
+
+  if (i2s_driver_install(I2S_NUM_1, &i2sCfg, 0, NULL) != ESP_OK) {
+    updateSpeakerAmpPower();
+    return;
+  }
+  i2s_set_pin(I2S_NUM_1, &pinCfg);
+  i2s_zero_dma_buffer(I2S_NUM_1);
+#endif
+
+  gameSfxStopReq = false;
+  gameSfxPlaying = true;
+  if (xTaskCreatePinnedToCore(gameSfxAudioTask, "GameSfxAudio", 3072, NULL, 2, &gameSfxTaskHandle, 0) != pdPASS) {
+    gameSfxTaskHandle = NULL;
+    gameSfxPlaying    = false;
+#if ESP_IDF_VERSION_MAJOR >= 5
+    if (gameSfxTxChan != NULL) {
+      i2s_channel_disable(gameSfxTxChan);
+      i2s_del_channel(gameSfxTxChan);
+      gameSfxTxChan = NULL;
+    }
+#else
+    i2s_driver_uninstall(I2S_NUM_1);
+#endif
+    updateSpeakerAmpPower();
+  }
+}
+
+void stopGameSfx() {
+  if (!gameSfxPlaying && gameSfxTaskHandle == NULL) {
+    updateSpeakerAmpPower();
+    return;
+  }
+  gameSfxStopReq = true;
+  gameSfxPlaying = false;
+
+  uint32_t waitStart = millis();
+  while (gameSfxTaskHandle != NULL && (millis() - waitStart) < 250UL) {
+    delay(2);
+  }
+
+#if ESP_IDF_VERSION_MAJOR >= 5
+  if (gameSfxTxChan != NULL) {
+    i2s_channel_disable(gameSfxTxChan);
+    i2s_del_channel(gameSfxTxChan);
+    gameSfxTxChan = NULL;
   }
 #else
   i2s_driver_uninstall(I2S_NUM_1);
@@ -6239,12 +7396,40 @@ void renderCurrentScreen() {
     case SCREEN_SPACE_INVADERS:
       drawSpaceInvadersScreen();
       break;
+    case SCREEN_TEST_WATCH:
+      drawTestWatchScreen();
+      break;
+    case SCREEN_WASTELAD:
+      drawWasteladScreen();
+      break;
+    case SCREEN_ATOMIC_COMMAND:
+      drawAtomicCommandScreen();
+      break;
+    case SCREEN_ZETA_INVADERS:
+      drawZetaInvadersScreen();
+      break;
+    case SCREEN_GROGNAK:
+      drawGrognakScreen();
+      break;
+    case SCREEN_AUTOMATRON:
+      drawAutomatronScreen();
+      break;
+    case SCREEN_NUKA_TAPPER:
+      drawNukaTapperScreen();
+      break;
+    case SCREEN_OPENSTREETMAP:
+      drawOpenStreetMapScreen();
+      break;
+    case SCREEN_TV_OUT:
+      drawTvOutScreen();
+      break;
   }
   if (activeAlertType != ALERT_NONE) {
     drawAlertModalOverlay();
   }
   applyUiStyleFilterToCanvas();
   canvas.pushSprite(0, 0);
+  tvOutCaptureCanvas();
 }
 
 // ============================================================================
@@ -6266,7 +7451,7 @@ uint8_t getDaysInMonth(uint8_t month, uint16_t year) {
   return days[month - 1];
 }
 
-// Clock UTC/GPS/NTP sync and field-edit functions extracted to app_clock.h
+// Clock UTC/GPS/NTP sync & editor moved to app_settings.h; 3 watch faces in app_clock.h
 
 // Handle single tap at coordinates (x, y) while screen is active
 void handleScreenTap(int16_t x, int16_t y) {
@@ -6307,28 +7492,58 @@ void handleScreenTap(int16_t x, int16_t y) {
   }
 
   if (currentScreen == SCREEN_MAIN_MENU) {
-    // Top-left arrow -> previous main menu page (0..3)
+    if (mainMenuSwipeAnimActive) {
+      mainMenuPage = mainMenuSwipeAnimToPage;
+      mainMenuSwipeAnimActive = false;
+      mainMenuSwipeOffsetX = 0;
+    }
+
+    // Top-left arrow -> smooth slide to previous main menu page
     if (x <= 44 && y <= 34) {
-      mainMenuPage = (uint8_t)((mainMenuPage + MAIN_MENU_PAGE_COUNT - 1) % MAIN_MENU_PAGE_COUNT);
-      renderCurrentScreen();
+      uint8_t prevPage = (uint8_t)((mainMenuPage + MAIN_MENU_PAGE_COUNT - 1) % MAIN_MENU_PAGE_COUNT);
+      startMainMenuSwipeAnim(mainMenuPage, prevPage, 0, 240);
       return;
     }
 
-    // Top-right arrow -> next main menu page (0..3)
+    // Top-right arrow -> smooth slide to next main menu page
     if (x >= 196 && y <= 34) {
-      mainMenuPage = (uint8_t)((mainMenuPage + 1) % MAIN_MENU_PAGE_COUNT);
-      renderCurrentScreen();
+      uint8_t nextPage = (uint8_t)((mainMenuPage + 1) % MAIN_MENU_PAGE_COUNT);
+      startMainMenuSwipeAnim(mainMenuPage, nextPage, 0, -240);
       return;
     }
 
-    // Handle taps on 9 icons of main menu page 1
+    // Pip-Boy tab bar left/right quick page navigation (smooth slide)
+    if (settingMenuDesign == MENU_DESIGN_PIPBOY && y >= 26 && y <= 49) {
+      if (x < 80) {
+        uint8_t prevPage = (uint8_t)((mainMenuPage + MAIN_MENU_PAGE_COUNT - 1) % MAIN_MENU_PAGE_COUNT);
+        startMainMenuSwipeAnim(mainMenuPage, prevPage, 0, 240);
+        return;
+      }
+      if (x > 160) {
+        uint8_t nextPage = (uint8_t)((mainMenuPage + 1) % MAIN_MENU_PAGE_COUNT);
+        startMainMenuSwipeAnim(mainMenuPage, nextPage, 0, -240);
+        return;
+      }
+      return;
+    }
+
+    // Pip-Boy right-side Up / Down list scroll buttons
+    if (settingMenuDesign == MENU_DESIGN_PIPBOY && x >= 198 && y >= 50 && y <= 214) {
+      uint8_t maxScroll = getPipBoyMaxScroll((uint8_t)mainMenuPage);
+      if (y <= 104 && pipBoyMenuScroll > 0) {
+        pipBoyMenuScroll--;
+        renderCurrentScreen();
+      } else if (y >= 158 && pipBoyMenuScroll < maxScroll) {
+        pipBoyMenuScroll++;
+        renderCurrentScreen();
+      }
+      return;
+    }
+
+    // Handle taps on 9 items of main menu page 1
     if (mainMenuPage == 0) {
       for (int8_t i = 0; i < 9; i++) {
-        int16_t cx, cy;
-        getHexGridCenter(i, cx, cy);
-        int32_t dx = x - cx;
-        int32_t dy = y - (cy - 4);
-        if ((dx * dx + dy * dy) <= (28 * 28)) {
+        if (isMainMenuItemHit(0, i, x, y)) {
           if (!isMainMenuIconEnabled(0, i)) break;
           if (i == 0) { // Calendar icon
             syncCalendarToRtcToday();
@@ -6367,6 +7582,7 @@ void handleScreenTap(int16_t x, int16_t y) {
             settingsScrollOffset = 0;
             settingsSliderDragging = false;
             touchSensSliderDragging = false;
+            soundVolSliderDragging = false;
             currentScreen = SCREEN_SETTINGS;
             renderCurrentScreen();
           }
@@ -6374,14 +7590,10 @@ void handleScreenTap(int16_t x, int16_t y) {
         }
       }
     }
-    // Handle taps on all 9 icons of main menu page 2 (Wi-Fi..Hosts scan, Bluetooth scan, Sound spec/gen)
+    // Handle taps on all 9 items of main menu page 2 (Wi-Fi..Hosts scan, Bluetooth scan, Sound spec/gen)
     else if (mainMenuPage == 1) {
       for (int8_t i = 0; i < 9; i++) {
-        int16_t cx, cy;
-        getHexGridCenter(i, cx, cy);
-        int32_t dx = x - cx;
-        int32_t dy = y - (cy - 4);
-        if ((dx * dx + dy * dy) <= (28 * 28)) {
+        if (isMainMenuItemHit(1, i, x, y)) {
           if (!isMainMenuIconEnabled(1, i)) break;
           if (i == 0) {
             stopTouchVibrationNow();
@@ -6434,14 +7646,10 @@ void handleScreenTap(int16_t x, int16_t y) {
         }
       }
     }
-    // Handle taps on all 9 icons of main menu page 3
+    // Handle taps on all 9 items of main menu page 3
     else if (mainMenuPage == 2) {
       for (int8_t i = 0; i < 9; i++) {
-        int16_t cx, cy;
-        getHexGridCenter(i, cx, cy);
-        int32_t dx = x - cx;
-        int32_t dy = y - (cy - 4);
-        if ((dx * dx + dy * dy) <= (28 * 28)) {
+        if (isMainMenuItemHit(2, i, x, y)) {
           if (!isMainMenuIconEnabled(2, i)) break;
           if (i == 0) {
             asciiScrollOffset = 0;
@@ -6502,11 +7710,7 @@ void handleScreenTap(int16_t x, int16_t y) {
     // Handle taps on main menu page 4 items (Alarm, Stopwatch, Timer, Flashlight, SOS signal, Morse code)
     else if (mainMenuPage == 3) {
       for (int8_t i = 0; i < 9; i++) {
-        int16_t cx, cy;
-        getHexGridCenter(i, cx, cy);
-        int32_t dx = x - cx;
-        int32_t dy = y - (cy - 4);
-        if ((dx * dx + dy * dy) <= (28 * 28)) {
+        if (isMainMenuItemHit(3, i, x, y)) {
           if (i == 0) {
             currentScreen = SCREEN_ALARM;
             renderCurrentScreen();
@@ -6531,8 +7735,8 @@ void handleScreenTap(int16_t x, int16_t y) {
             stopMorsePlayback();
             renderCurrentScreen();
           } else if (i == 6) {
-            currentScreen = SCREEN_TETRIS;
-            tetrisResetGame();
+            testWatchEnter();
+            currentScreen = SCREEN_TEST_WATCH;
             renderCurrentScreen();
           } else if (i == 7) {
             currentScreen = SCREEN_PAINT;
@@ -6554,11 +7758,7 @@ void handleScreenTap(int16_t x, int16_t y) {
     else if (mainMenuPage == 4) {
       for (int8_t i = 0; i < 9; i++) {
         if (MENU_LABELS_PAGE5[i][0] == '\0') continue;
-        int16_t cx, cy;
-        getHexGridCenter(i, cx, cy);
-        int32_t dx = x - cx;
-        int32_t dy = y - (cy - 4);
-        if ((dx * dx + dy * dy) <= (28 * 28)) {
+        if (isMainMenuItemHit(4, i, x, y)) {
           if (!isMainMenuIconEnabled(4, i)) break;
           if (i == 0) {
             currentScreen = SCREEN_BT_KEYBOARD;
@@ -6602,11 +7802,7 @@ void handleScreenTap(int16_t x, int16_t y) {
     else if (mainMenuPage == 5) {
       for (int8_t i = 0; i < 9; i++) {
         if (MENU_LABELS_PAGE6[i][0] == '\0') continue;
-        int16_t cx, cy;
-        getHexGridCenter(i, cx, cy);
-        int32_t dx = x - cx;
-        int32_t dy = y - (cy - 4);
-        if ((dx * dx + dy * dy) <= (28 * 28)) {
+        if (isMainMenuItemHit(5, i, x, y)) {
           if (!isMainMenuIconEnabled(5, i)) break;
           if (i == 0) {
             currentScreen = SCREEN_WIFI_CSI;
@@ -6662,9 +7858,7 @@ void handleScreenTap(int16_t x, int16_t y) {
     else if (mainMenuPage == 6) {
       for (int8_t i = 0; i < 9; i++) {
         if (MENU_LABELS_PAGE7[i][0] == '\0') continue;
-        int16_t cx, cy;
-        getHexGridCenter(i, cx, cy);
-        if (abs(x - cx) <= 32 && abs(y - (cy - 2)) <= 30) {
+        if (isMainMenuItemHit(6, i, x, y)) {
           if (!isMainMenuIconEnabled(6, i)) break;
           if (i == 0) {
             chessResetGame();
@@ -6689,6 +7883,50 @@ void handleScreenTap(int16_t x, int16_t y) {
           } else if (i == 5) {
             invadersResetGame();
             currentScreen = SCREEN_SPACE_INVADERS;
+            renderCurrentScreen();
+          } else if (i == 6) {
+            tetrisResetGame();
+            currentScreen = SCREEN_TETRIS;
+            renderCurrentScreen();
+          } else if (i == 7) {
+            wasteladResetGame();
+            currentScreen = SCREEN_WASTELAD;
+            renderCurrentScreen();
+          } else if (i == 8) {
+            atomicCommandResetGame();
+            currentScreen = SCREEN_ATOMIC_COMMAND;
+            renderCurrentScreen();
+          }
+          break;
+        }
+      }
+    }
+    else if (mainMenuPage == 7) {
+      for (int8_t i = 0; i < 9; i++) {
+        if (MENU_LABELS_PAGE8[i][0] == '\0') continue;
+        if (isMainMenuItemHit(7, i, x, y)) {
+          if (!isMainMenuIconEnabled(7, i)) break;
+          if (i == 0) {
+            zetaInvadersResetGame();
+            currentScreen = SCREEN_ZETA_INVADERS;
+            renderCurrentScreen();
+          } else if (i == 1) {
+            grognakResetGame();
+            currentScreen = SCREEN_GROGNAK;
+            renderCurrentScreen();
+          } else if (i == 2) {
+            automatronResetGame();
+            currentScreen = SCREEN_AUTOMATRON;
+            renderCurrentScreen();
+          } else if (i == 3) {
+            nukaTapperResetGame();
+            currentScreen = SCREEN_NUKA_TAPPER;
+            renderCurrentScreen();
+          } else if (i == 4) {
+            enterOpenStreetMapScreen();
+            renderCurrentScreen();
+          } else if (i == 5) {
+            currentScreen = SCREEN_TV_OUT;
             renderCurrentScreen();
           }
           break;
@@ -6880,6 +8118,33 @@ void handleScreenTap(int16_t x, int16_t y) {
   else if (currentScreen == SCREEN_SPACE_INVADERS) {
     handleSpaceInvadersScreenTap(x, y);
   }
+  else if (currentScreen == SCREEN_TEST_WATCH) {
+    handleTestWatchScreenTap(x, y);
+  }
+  else if (currentScreen == SCREEN_WASTELAD) {
+    handleWasteladScreenTap(x, y);
+  }
+  else if (currentScreen == SCREEN_ATOMIC_COMMAND) {
+    handleAtomicCommandScreenTap(x, y);
+  }
+  else if (currentScreen == SCREEN_ZETA_INVADERS) {
+    handleZetaInvadersScreenTap(x, y);
+  }
+  else if (currentScreen == SCREEN_GROGNAK) {
+    handleGrognakScreenTap(x, y);
+  }
+  else if (currentScreen == SCREEN_AUTOMATRON) {
+    handleAutomatronScreenTap(x, y);
+  }
+  else if (currentScreen == SCREEN_NUKA_TAPPER) {
+    handleNukaTapperScreenTap(x, y);
+  }
+  else if (currentScreen == SCREEN_OPENSTREETMAP) {
+    handleOpenStreetMapScreenTap(x, y);
+  }
+  else if (currentScreen == SCREEN_TV_OUT) {
+    handleTvOutScreenTap(x, y);
+  }
 }
 
 // ============================================================================
@@ -6950,9 +8215,14 @@ void disableRadiosForLightSleep() {
   stopNoteChartTone();
   stopSoundGenerator();
   stopCwToneAudio();
+  stopGameSfx();
   stopDtmfTablePlayback();
   stopDtmfDecoder();
   stopMorseDecoder();
+  testWatchStopAll();
+  if (tvOutEnabled) {
+    stopTvOutMode();
+  }
 
   wifiBgScanning = false;
   WiFi.scanDelete();
@@ -7139,6 +8409,7 @@ void enterDisplayOffLightSleep() {
   readRTC(rtcTime);
   batteryPercent  = readBatteryPercent();
   batteryCharging = readBatteryCharging();
+  enforceTvOutChargingSafety();
   bma423ExitSleepStepMode();
 
   blState           = BL_STATE_FULL;
@@ -7222,15 +8493,43 @@ void updateTouchAndBacklight() {
       tft.setBrightness(getFullBrightnessPwm());
       lastTouchMs = now;
       triggerTouchVibration();
-      handleScreenTap(tx, ty);
+      if (currentScreen == SCREEN_MAIN_MENU && settingTouchSwipe && activeAlertType == ALERT_NONE) {
+        if (mainMenuSwipeAnimActive) {
+          mainMenuPage = mainMenuSwipeAnimToPage;
+          mainMenuSwipeAnimActive = false;
+        }
+        mainMenuSwipeTracking = true;
+        mainMenuSwipeDragging = false;
+        mainMenuSwipeOffsetX  = 0;
+        mainMenuSwipeStartX = tx;
+        mainMenuSwipeStartY = ty;
+        mainMenuSwipeLastX  = tx;
+        mainMenuSwipeLastY  = ty;
+      } else {
+        handleScreenTap(tx, ty);
+      }
     }
     else {
       lastTouchMs = now;
       triggerTouchVibration();
-      handleScreenTap(tx, ty);
+      if (currentScreen == SCREEN_MAIN_MENU && settingTouchSwipe && activeAlertType == ALERT_NONE) {
+        if (mainMenuSwipeAnimActive) {
+          mainMenuPage = mainMenuSwipeAnimToPage;
+          mainMenuSwipeAnimActive = false;
+        }
+        mainMenuSwipeTracking = true;
+        mainMenuSwipeDragging = false;
+        mainMenuSwipeOffsetX  = 0;
+        mainMenuSwipeStartX = tx;
+        mainMenuSwipeStartY = ty;
+        mainMenuSwipeLastX  = tx;
+        mainMenuSwipeLastY  = ty;
+      } else {
+        handleScreenTap(tx, ty);
+      }
     }
   }
-  // 2. Touch hold and drag (3D Earth rotation and Settings sliders)
+  // 2. Touch hold and drag (Main Menu smooth swipe, 3D Earth rotation, and Settings sliders)
   else if (isPressed && touchWasPressed && blState != BL_STATE_OFF) {
     lastTouchMs = now;
     if (blState == BL_STATE_HALF) {
@@ -7238,7 +8537,26 @@ void updateTouchAndBacklight() {
       tft.setBrightness(getFullBrightnessPwm());
     }
 
-    if (currentScreen == SCREEN_EARTH && ty > 36) {
+    if (currentScreen == SCREEN_MAIN_MENU && mainMenuSwipeTracking) {
+      mainMenuSwipeLastX = tx;
+      mainMenuSwipeLastY = ty;
+      int16_t dx = (int16_t)(tx - mainMenuSwipeStartX);
+      int16_t dy = (int16_t)(ty - mainMenuSwipeStartY);
+      if (!mainMenuSwipeDragging && abs(dx) >= MAIN_MENU_SWIPE_DRAG_DEADZONE && abs(dx) >= abs(dy)) {
+        mainMenuSwipeDragging = true;
+      }
+      if (mainMenuSwipeDragging) {
+        int16_t clampedDx = dx;
+        if (clampedDx < -239) clampedDx = -239;
+        if (clampedDx > 239)  clampedDx = 239;
+        if (clampedDx != mainMenuSwipeOffsetX && (now - mainMenuSwipeLastDrawMs) >= 16UL) {
+          mainMenuSwipeOffsetX = clampedDx;
+          mainMenuSwipeLastDrawMs = now;
+          renderCurrentScreen();
+        }
+      }
+    }
+    else if (currentScreen == SCREEN_EARTH && ty > 36) {
       handleEarthScreenDrag(tx, ty);
     }
     else if (currentScreen == SCREEN_SETTINGS && settingsView == SETTINGS_VIEW_BRIGHTNESS && settingsSliderDragging) {
@@ -7260,11 +8578,23 @@ void updateTouchAndBacklight() {
         renderCurrentScreen();
       }
     }
+    else if (currentScreen == SCREEN_SETTINGS && settingsView == SETTINGS_VIEW_SOUND && soundVolSliderDragging) {
+      int32_t pct = ((int32_t)(tx - 22) * 100L + 98L) / 196L;
+      if (pct < 0) pct = 0;
+      if (pct > 100) pct = 100;
+      if ((uint8_t)pct != editSoundVolume) {
+        editSoundVolume = (uint8_t)pct;
+        renderCurrentScreen();
+      }
+    }
     else if (currentScreen == SCREEN_FLASHLIGHT && flashlightSliderDragging) {
       handleFlashlightSliderDrag(tx);
     }
     else if (currentScreen == SCREEN_PAINT && paintDrawing) {
       handlePaintScreenDrag(tx, ty);
+    }
+    else if (currentScreen == SCREEN_TEST_WATCH) {
+      handleTestWatchTouchDrag(tx, ty);
     }
     else if (currentScreen == SCREEN_BT_MOUSE && btMouseWheelDragging) {
       int16_t dy = ty - btMouseWheelLastY;
@@ -7290,6 +8620,36 @@ void updateTouchAndBacklight() {
   }
   // 3. Finger release
   else if (!isPressed && touchWasPressed) {
+    if (mainMenuSwipeTracking) {
+      int16_t sx = mainMenuSwipeStartX;
+      int16_t sy = mainMenuSwipeStartY;
+      int16_t dx = mainMenuSwipeLastX - mainMenuSwipeStartX;
+      int16_t dy = mainMenuSwipeLastY - mainMenuSwipeStartY;
+      bool wasDragging = mainMenuSwipeDragging;
+      int16_t curOffX  = mainMenuSwipeOffsetX;
+      mainMenuSwipeTracking = false;
+      mainMenuSwipeDragging = false;
+      mainMenuSwipeStartX = -1;
+      mainMenuSwipeStartY = -1;
+      mainMenuSwipeLastX  = -1;
+      mainMenuSwipeLastY  = -1;
+      if (currentScreen == SCREEN_MAIN_MENU && settingTouchSwipe && activeAlertType == ALERT_NONE &&
+          abs(dx) >= MAIN_MENU_SWIPE_MIN_DX && ((int32_t)abs(dx) * 10L > (int32_t)abs(dy) * 12L)) {
+        if (dx < 0) {
+          uint8_t nextPage = (uint8_t)((mainMenuPage + 1) % MAIN_MENU_PAGE_COUNT);
+          startMainMenuSwipeAnim(mainMenuPage, nextPage, curOffX, -240);
+        } else {
+          uint8_t prevPage = (uint8_t)((mainMenuPage + MAIN_MENU_PAGE_COUNT - 1) % MAIN_MENU_PAGE_COUNT);
+          startMainMenuSwipeAnim(mainMenuPage, prevPage, curOffX, 240);
+        }
+      } else if (wasDragging && curOffX != 0) {
+        // Snap smoothly back to current page if drag did not cross threshold
+        startMainMenuSwipeAnim(mainMenuPage, mainMenuPage, curOffX, 0);
+      } else if (sx >= 0 && sy >= 0) {
+        mainMenuSwipeOffsetX = 0;
+        handleScreenTap(sx, sy);
+      }
+    }
     if (currentScreen == SCREEN_BT_MOUSE && btMouseWheelDragging) {
       btMouseWheelDragging = false;
       if (!btMouseWheelDraggedSteps && prevTouchY >= 105 && prevTouchY <= 198) {
@@ -7307,12 +8667,16 @@ void updateTouchAndBacklight() {
     prevTouchY = -1;
     settingsSliderDragging   = false;
     touchSensSliderDragging  = false;
+    soundVolSliderDragging   = false;
     flashlightSliderDragging = false;
     paintDrawing = false;
     paintLastX   = -1;
     paintLastY   = -1;
     if (currentScreen == SCREEN_EARTH) {
       handleEarthScreenRelease();
+    }
+    if (currentScreen == SCREEN_TEST_WATCH) {
+      handleTestWatchTouchRelease();
     }
   }
 
@@ -7424,6 +8788,343 @@ void showBootSplashScreen() {
   canvas.pushSprite(0, 0);
 }
 
+// Launch configured startup application on power-on (default: Main menu)
+void launchStartApplication(uint8_t screenId) {
+  if (screenId > (uint8_t)SCREEN_TV_OUT || screenId == (uint8_t)SCREEN_MAIN_MENU) {
+    currentScreen = SCREEN_MAIN_MENU;
+    return;
+  }
+  ScreenState target = (ScreenState)screenId;
+  switch (target) {
+    case SCREEN_CALENDAR:
+      syncCalendarToRtcToday();
+      currentScreen = SCREEN_CALENDAR;
+      break;
+    case SCREEN_CLOCK:
+      isEditingClock = false;
+      if (settingClockFace == CLOCK_FACE_MATRIX) initClockMatrixRain();
+      currentScreen = SCREEN_CLOCK;
+      break;
+    case SCREEN_GPS:
+      if (settingPowerGps) {
+        gpsPage = 0;
+        currentScreen = SCREEN_GPS;
+        pollGpsUbxSystemInfo(true);
+        pollGpsUbxNavStatus(true);
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_IR:
+      irSettingsPage = false;
+      currentScreen = SCREEN_IR;
+      break;
+    case SCREEN_INCLINOMETER:
+      currentScreen = SCREEN_INCLINOMETER;
+      lastInclDrawMs = millis();
+      break;
+    case SCREEN_EARTH:
+      earthDragging = false;
+      currentScreen = SCREEN_EARTH;
+      break;
+    case SCREEN_SETTINGS:
+      settingsView = SETTINGS_VIEW_LIST;
+      settingsScrollOffset = 0;
+      currentScreen = SCREEN_SETTINGS;
+      break;
+    case SCREEN_WIFI_CONNECT:
+      if (settingWifiEnabled) {
+        currentScreen = SCREEN_WIFI_CONNECT;
+        wifiView = WIFI_VIEW_LIST;
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_WIFI_LIST:
+      wifiListView = WIFILIST_VIEW_LIST;
+      wifiListScrollOffset = 0;
+      wifiListSelectedIdx = -1;
+      currentScreen = SCREEN_WIFI_LIST;
+      break;
+    case SCREEN_WIFI_ANALYZER:
+      if (settingWifiEnabled) {
+        memset(wifiAnalyzerLoad, 0, sizeof(wifiAnalyzerLoad));
+        memset(wifiAnalyzerApCount, 0, sizeof(wifiAnalyzerApCount));
+        wifiAnalyzerHasData = false;
+        currentScreen = SCREEN_WIFI_ANALYZER;
+        startWifiAnalyzerScan();
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_WIFI_INFO:
+      if (settingWifiEnabled) {
+        wifiInfoScrollOffset = 0;
+        refreshWifiInfoData();
+        currentScreen = SCREEN_WIFI_INFO;
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_WIFI_JAM:
+      if (settingWifiEnabled) {
+        currentScreen = SCREEN_WIFI_JAM;
+        startWifiJamDetect();
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_HOSTS_SCAN:
+      if (settingWifiEnabled) {
+        currentScreen = SCREEN_HOSTS_SCAN;
+        startHostsScan();
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_BT_SCAN:
+      currentScreen = SCREEN_BT_SCAN;
+      requestBluetoothScan();
+      break;
+    case SCREEN_SOUND_SPEC:
+      currentScreen = SCREEN_SOUND_SPEC;
+      startSoundSpectrometer();
+      break;
+    case SCREEN_ASCII:
+      asciiScrollOffset = 0;
+      currentScreen = SCREEN_ASCII;
+      break;
+    case SCREEN_PERIODIC:
+      periodicView = PERIODIC_VIEW_TABLE;
+      periodicSelectedIdx = -1;
+      currentScreen = SCREEN_PERIODIC;
+      break;
+    case SCREEN_E_ADDITIVES:
+      eAddView = EADD_VIEW_LIST;
+      eAddSelectedIdx = -1;
+      currentScreen = SCREEN_E_ADDITIVES;
+      break;
+    case SCREEN_ACCEL:
+      if (accelHistoryCount == 0) {
+        recordAccelSample(currentAccelX, currentAccelY, currentAccelZ);
+      }
+      currentScreen = SCREEN_ACCEL;
+      break;
+    case SCREEN_SUN_ACTIVITY:
+      if (settingWifiEnabled) {
+        currentScreen = SCREEN_SUN_ACTIVITY;
+        requestSunActivityFetch();
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_WEATHER:
+      if (settingWifiEnabled) {
+        currentScreen = SCREEN_WEATHER;
+        requestWeatherFetch();
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_SYSTEM_INFO:
+      sysInfoScrollOffset = 0;
+      currentScreen = SCREEN_SYSTEM_INFO;
+      break;
+    case SCREEN_STOPWATCH:
+      currentScreen = SCREEN_STOPWATCH;
+      lastSwDrawMs = millis();
+      break;
+    case SCREEN_TIMER:
+      currentScreen = SCREEN_TIMER;
+      lastTimerDrawMs = millis();
+      break;
+    case SCREEN_FLASHLIGHT:
+      currentScreen = SCREEN_FLASHLIGHT;
+      flashlightSliderDragging = false;
+      break;
+    case SCREEN_SOS:
+      currentScreen = SCREEN_SOS;
+      startSosSignal();
+      break;
+    case SCREEN_MORSE:
+      currentScreen = SCREEN_MORSE;
+      stopMorsePlayback();
+      break;
+    case SCREEN_TEST_WATCH:
+      testWatchEnter();
+      currentScreen = SCREEN_TEST_WATCH;
+      break;
+    case SCREEN_PAINT:
+      currentScreen = SCREEN_PAINT;
+      paintDrawing = false;
+      paintLastX = -1;
+      paintLastY = -1;
+      loadPaintFromFlash();
+      break;
+    case SCREEN_ACCEL_SPEC:
+      currentScreen = SCREEN_ACCEL_SPEC;
+      startAccelSpectrometer();
+      break;
+    case SCREEN_BT_KEYBOARD:
+      currentScreen = SCREEN_BT_KEYBOARD;
+      requestBleHidKeyboardStart();
+      break;
+    case SCREEN_BT_MOUSE:
+      currentScreen = SCREEN_BT_MOUSE;
+      requestBleHidMouseStart();
+      break;
+    case SCREEN_BT_PRESENTER:
+      currentScreen = SCREEN_BT_PRESENTER;
+      requestBleHidPresenterStart();
+      break;
+    case SCREEN_COLOR_TABLE:
+      colorTableSelected = -1;
+      currentScreen = SCREEN_COLOR_TABLE;
+      break;
+    case SCREEN_NOTE_CHART:
+      currentScreen = SCREEN_NOTE_CHART;
+      stopNoteChartTone();
+      break;
+    case SCREEN_WIFI_SDR:
+      if (settingWifiEnabled) {
+        currentScreen = SCREEN_WIFI_SDR;
+        startWifiSdr();
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_WIFI_CSI:
+      if (settingWifiEnabled) {
+        currentScreen = SCREEN_WIFI_CSI;
+        wifiCsiMode = WIFI_CSI_MODE_PROMISC;
+        startWifiCsi();
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_WIFI_AP:
+      if (settingWifiEnabled) {
+        wifiApView = WIFI_AP_VIEW_MAIN;
+        wifiApKbHint[0] = '\0';
+        currentScreen = SCREEN_WIFI_AP;
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_NASA_EPIC:
+      if (settingWifiEnabled) {
+        nasaEpicView = NASA_EPIC_VIEW_PHOTO;
+        currentScreen = SCREEN_NASA_EPIC;
+        requestNasaEpicFetch();
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_GPS_SDR:
+      if (settingPowerGps && startGpsSdr()) {
+        currentScreen = SCREEN_GPS_SDR;
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_LORA_SDR:
+      if (settingPowerLora && startLoraSdr()) {
+        currentScreen = SCREEN_LORA_SDR;
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_DTMF_TABLE:
+      stopDtmfTablePlayback();
+      currentScreen = SCREEN_DTMF_TABLE;
+      break;
+    case SCREEN_DTMF_DECODER:
+      currentScreen = SCREEN_DTMF_DECODER;
+      startDtmfDecoder();
+      break;
+    case SCREEN_MORSE_DECODER:
+      currentScreen = SCREEN_MORSE_DECODER;
+      startMorseDecoder();
+      break;
+    case SCREEN_STANDARD_MODEL:
+      stdModelView = STD_MODEL_VIEW_TABLE;
+      stdModelPage = 0;
+      stdModelSelectedIdx = -1;
+      currentScreen = SCREEN_STANDARD_MODEL;
+      break;
+    case SCREEN_CHESS:
+      chessResetGame();
+      currentScreen = SCREEN_CHESS;
+      break;
+    case SCREEN_CHECKERS:
+      checkersResetGame();
+      currentScreen = SCREEN_CHECKERS;
+      break;
+    case SCREEN_PACMAN:
+      pacmanResetGame();
+      currentScreen = SCREEN_PACMAN;
+      break;
+    case SCREEN_ARKANOID:
+      arkanoidResetGame();
+      currentScreen = SCREEN_ARKANOID;
+      break;
+    case SCREEN_FLAPPY_BIRD:
+      flappyResetGame();
+      currentScreen = SCREEN_FLAPPY_BIRD;
+      break;
+    case SCREEN_SPACE_INVADERS:
+      invadersResetGame();
+      currentScreen = SCREEN_SPACE_INVADERS;
+      break;
+    case SCREEN_TETRIS:
+      tetrisResetGame();
+      currentScreen = SCREEN_TETRIS;
+      break;
+    case SCREEN_WASTELAD:
+      wasteladResetGame();
+      currentScreen = SCREEN_WASTELAD;
+      break;
+    case SCREEN_ATOMIC_COMMAND:
+      atomicCommandResetGame();
+      currentScreen = SCREEN_ATOMIC_COMMAND;
+      break;
+    case SCREEN_ZETA_INVADERS:
+      zetaInvadersResetGame();
+      currentScreen = SCREEN_ZETA_INVADERS;
+      break;
+    case SCREEN_GROGNAK:
+      grognakResetGame();
+      currentScreen = SCREEN_GROGNAK;
+      break;
+    case SCREEN_AUTOMATRON:
+      automatronResetGame();
+      currentScreen = SCREEN_AUTOMATRON;
+      break;
+    case SCREEN_NUKA_TAPPER:
+      nukaTapperResetGame();
+      currentScreen = SCREEN_NUKA_TAPPER;
+      break;
+    case SCREEN_OPENSTREETMAP:
+      if (settingWifiEnabled) {
+        enterOpenStreetMapScreen();
+      } else {
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    case SCREEN_TV_OUT:
+      if (!batteryCharging) {
+        currentScreen = SCREEN_TV_OUT;
+      } else {
+        stopTvOutMode();
+        currentScreen = SCREEN_MAIN_MENU;
+      }
+      break;
+    default:
+      currentScreen = target;
+      break;
+  }
+}
+
 void setup() {
   // Lower ESP32-S3 CPU clock to 80 MHz initially, then apply saved CPU frequency setting
   setCpuFrequencyMhz(ACTIVE_CPU_FREQ_MHZ);
@@ -7479,6 +9180,7 @@ void setup() {
   syncCalendarToRtcToday();
   batteryPercent  = readBatteryPercent();
   batteryCharging = readBatteryCharging();
+  enforceTvOutChargingSafety();
   recordEsp32TempSample();
 
   // 9. Apply global Wi-Fi power setting (STA if enabled, OFF if disabled) and load saved networks
@@ -7495,7 +9197,8 @@ void setup() {
   lastWifiAutoCheckMs = millis();
   lastStepSaveMs      = millis();
 
-  // Render initial screen (Main menu)
+  // Launch configured startup application (default: Main menu) and render initial screen
+  launchStartApplication(settingStartApp);
   renderCurrentScreen();
 }
 
@@ -7553,6 +9256,38 @@ void loop() {
   // Space Invaders simulation tick scheduler
   if (currentScreen == SCREEN_SPACE_INVADERS && !invPaused && !invGameOver && blState != BL_STATE_OFF) {
     updateSpaceInvadersGame();
+  }
+  // Wastelad RPG overworld tick scheduler
+  if (currentScreen == SCREEN_WASTELAD && !wstPaused && !wstGameOver && blState != BL_STATE_OFF) {
+    updateWasteladGame();
+  }
+  // Atomic Command missile defense tick scheduler
+  if (currentScreen == SCREEN_ATOMIC_COMMAND && !atcPaused && !atcGameOver && blState != BL_STATE_OFF) {
+    updateAtomicCommandGame();
+  }
+  // Zeta Invaders alien defense tick scheduler
+  if (currentScreen == SCREEN_ZETA_INVADERS && !zetPaused && !zetGameOver && blState != BL_STATE_OFF) {
+    updateZetaInvaders();
+  }
+  // Grognak & the Ruby Ruins RPG tick scheduler
+  if (currentScreen == SCREEN_GROGNAK && !grgPaused && !grgGameOver && blState != BL_STATE_OFF) {
+    updateGrognak();
+  }
+  // Automatron arena shooter tick scheduler
+  if (currentScreen == SCREEN_AUTOMATRON && !autPaused && !autGameOver && blState != BL_STATE_OFF) {
+    updateAutomatron();
+  }
+  // Nuka Tapper arcade bartender tick scheduler
+  if (currentScreen == SCREEN_NUKA_TAPPER && !nukPaused && !nukGameOver && blState != BL_STATE_OFF) {
+    updateNukaTapper();
+  }
+  // Test watch diagnostics scheduler (vibromotor pulses & speaker frequency sweep)
+  if (currentScreen == SCREEN_TEST_WATCH && blState != BL_STATE_OFF) {
+    updateTestWatch();
+  }
+  // Clock Matrix watch-face digital rain scheduler
+  if (currentScreen == SCREEN_CLOCK && blState != BL_STATE_OFF) {
+    updateClockScreen();
   }
   // Hide Paint "SAVED TO FLASH" banner after 1.6 s
   if (currentScreen == SCREEN_PAINT && paintSaveBannerMs != 0 && (millis() - paintSaveBannerMs >= 1600UL)) {
@@ -7677,11 +9412,20 @@ void loop() {
   if (currentScreen == SCREEN_NASA_EPIC && nasaEpicFetchPending) {
     fetchNasaEpicPhotoNow();
   }
+  // Smooth Main Menu horizontal swipe ease-out transition scheduler
+  if (mainMenuSwipeAnimActive) {
+    updateMainMenuSwipeAnim();
+  }
+  // OpenStreetMap deferred tile fetch & periodic auto-refresh scheduler
+  if (currentScreen == SCREEN_OPENSTREETMAP) {
+    updateOpenStreetMap();
+  }
   if (now - lastRtcReadMs >= 1000UL) {
     lastRtcReadMs = now;
     readRTC(rtcTime);
     batteryPercent  = readBatteryPercent();
     batteryCharging = readBatteryCharging();
+    enforceTvOutChargingSafety();
     recordEsp32TempSample();
 
     if (now - lastStepSaveMs >= STEP_SAVE_INTERVAL_MS) {
@@ -7696,7 +9440,7 @@ void loop() {
       }
     }
 
-    if (blState != BL_STATE_OFF && !earthDragging && currentScreen != SCREEN_SOS) {
+    if (blState != BL_STATE_OFF && !earthDragging && !mainMenuSwipeDragging && !mainMenuSwipeAnimActive && currentScreen != SCREEN_SOS) {
       renderCurrentScreen();
     }
   }

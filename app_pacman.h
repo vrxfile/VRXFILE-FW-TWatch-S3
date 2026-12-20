@@ -169,7 +169,9 @@ static void pacmanCheckCollisions() {
         pacGhosts[i].y = pacGhosts[i].homeY;
         pacGhosts[i].inHouse = true;
         pacGhosts[i].releaseDelay = 8;
+        playGameSfx(SFX_PAC_GHOST);
       } else {
+        playGameSfx(SFX_PAC_DEATH);
         if (pacLives > 1) {
           pacLives--;
           pacmanResetActors();
@@ -309,12 +311,14 @@ static void pacmanStepTick() {
     pacGrid[pacY][pacX] = PAC_CELL_EMPTY;
     pacScore += 10;
     if (pacDotsLeft > 0) pacDotsLeft--;
+    playGameSfx(SFX_PAC_DOT);
   } else if (cell == PAC_CELL_POWER) {
     pacGrid[pacY][pacX] = PAC_CELL_EMPTY;
     pacScore += 50;
     if (pacDotsLeft > 0) pacDotsLeft--;
     pacFrightTicks = (pacLevel <= 3) ? (uint16_t)(32 - pacLevel * 3) : 20;
     pacEatCombo = 0;
+    playGameSfx(SFX_PAC_POWER);
   }
   if (pacScore > pacBestScore) pacBestScore = pacScore;
 
@@ -327,6 +331,7 @@ static void pacmanStepTick() {
     pacScore += 500UL;
     if (pacScore > pacBestScore) pacBestScore = pacScore;
     if (pacLevel < 99) pacLevel++;
+    playGameSfx(SFX_PAC_WIN);
     pacmanLoadMaze();
     return;
   }
@@ -552,6 +557,7 @@ void drawPacmanScreen() {
 void handlePacmanScreenTap(int16_t x, int16_t y) {
   // Top-left X -> return to main menu
   if (x <= 44 && y <= 34) {
+    stopGameSfx();
     currentScreen = SCREEN_MAIN_MENU;
     renderCurrentScreen();
     return;
