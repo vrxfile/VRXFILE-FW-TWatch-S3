@@ -11,6 +11,7 @@ void startSoundSpectrometer() {
   stopDtmfTablePlayback();
   stopDtmfDecoder();
   stopMorseDecoder();
+  stopVoiceRecorderAll();
   if (sndSpecActive) return;
 
   memset(sndSpecLevel, 0, sizeof(sndSpecLevel));

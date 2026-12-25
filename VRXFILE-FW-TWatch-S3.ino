@@ -18,6 +18,15 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
+#include <FS.h>
+#include <LittleFS.h>
+#if __has_include(<FFat.h>)
+#define HAS_FFAT_FS 1
+#include <FFat.h>
+#else
+#define HAS_FFAT_FS 0
+#endif
+#include <esp_partition.h>
 #include <time.h>
 #include <driver/ledc.h>
 #include <driver/gpio.h>
@@ -316,7 +325,8 @@ enum ScreenState {
   SCREEN_AUTOMATRON      = 66,
   SCREEN_NUKA_TAPPER     = 67,
   SCREEN_OPENSTREETMAP   = 68,
-  SCREEN_TV_OUT          = 69
+  SCREEN_TV_OUT          = 69,
+  SCREEN_VOICE_RECORDER  = 70
 };
 
 // Backlight states
@@ -1723,7 +1733,7 @@ const uint8_t PAINT_SIZES[PAINT_SIZE_COUNT] = {1, 2, 4, 6};
 const char* const PAINT_BRUSH_NAMES[PAINT_BRUSH_COUNT] = {"RND", "SQR", "SPR", "DSH"};
 
 Preferences paintPrefs;
-uint8_t paintCanvas[PAINT_BUF_BYTES];
+uint8_t* paintCanvas      = nullptr; // Allocated in PSRAM (5,160 B) while Paint is active
 uint8_t paintColorIdx     = 5; // Default Cyan
 uint8_t paintBgIdx        = 0; // Default Black
 uint8_t paintSizeIdx      = 1; // Default 2 logical px (4 screen px)
@@ -1735,6 +1745,7 @@ uint32_t paintStrokeStep  = 0;
 uint32_t paintSaveBannerMs = 0;
 
 void paintClearCanvas();
+void paintFreePsramBuffers();
 void savePaintToFlash();
 void loadPaintFromFlash();
 void paintDrawSegment(int16_t sx0, int16_t sy0, int16_t sx1, int16_t sy1);
@@ -2334,11 +2345,11 @@ const char* MENU_LABELS_PAGE7[9] = {
   "Tetris", "Wastelad", "Atomic Command"
 };
 
-// 9 item labels for main menu page 8 (Zeta Invaders, Grognak & the Ruby Ruins, Automatron, Nuka Tapper, OpenStreetMap, TV Out)
+// 9 item labels for main menu page 8 (Zeta Invaders, Grognak & the Ruby Ruins, Automatron, Nuka Tapper, OpenStreetMap, TV Out, Voice recorder)
 const char* MENU_LABELS_PAGE8[9] = {
   "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron",
   "Nuka Tapper", "OpenStreetMap", "TV Out",
-  "", "", ""
+  "Voice recorder", "", ""
 };
 
 // Russian CP1251 main menu labels (pure-ASCII hex escapes rendered via CP1251_GLYPHS_5X7)
@@ -2380,7 +2391,7 @@ const char* MENU_LABELS_PAGE7_RU[9] = {
 const char* MENU_LABELS_PAGE8_RU[9] = {
   "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron",
   "Nuka Tapper", "OpenStreetMap", "TV Out",
-  "", "", ""
+  "Voice recorder", "", ""
 };
 
 // Pure-ASCII UTF-8 bitmap glyphs (16px Unifont subset for ZH, AR, FA, HE)
@@ -2760,7 +2771,7 @@ const char* MENU_LABELS_PAGE4_ZH[9] = { "\xE9\x97\xB9\xE9\x92\x9F", "\xE7\xA7\x9
 const char* MENU_LABELS_PAGE5_ZH[9] = { "\xE8\x93\x9D\xE7\x89\x99\xE9\x94\xAE\xE7\x9B\x98", "\xE8\x93\x9D\xE7\x89\x99\xE9\xBC\xA0\xE6\xA0\x87", "\xE6\xBC\x94\xE7\xA4\xBA\xE9\x81\xA5\xE6\x8E\xA7", "\xE9\xA2\x9C\xE8\x89\xB2\xE8\xA1\xA8", "\xE7\x94\xB5\xE9\x98\xBB\xE8\x89\xB2\xE7\x8E\xAF", "\xE5\x88\x86\xE5\x8E\x8B\xE8\xAE\xA1\xE7\xAE\x97", "\xE9\x9F\xB3\xE7\xAC\xA6\xE8\xA1\xA8", "\xE8\xB5\xB0\xE7\xBA\xBF\xE5\xAE\xBD\xE5\xBA\xA6", "Wi-Fi SDR" };
 const char* MENU_LABELS_PAGE6_ZH[9] = { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" };
 const char* MENU_LABELS_PAGE7_ZH[9] = { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xE4\xBF\x84\xE7\xBD\x97\xE6\x96\xAF\xE6\x96\xB9\xE5\x9D\x97", "Wastelad", "Atomic Command" };
-const char* MENU_LABELS_PAGE8_ZH[9] = { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" };
+const char* MENU_LABELS_PAGE8_ZH[9] = { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" };
 const char* MENU_LABELS_AR[9] = { "\xEF\xBB\xA2\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBB\x98\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBA\x92\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xA3", "\xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\x9F\xEF\xBA\x8D", "GPS", "IR \xEF\xBA\x95\xEF\xBB\xAE\xEF\xBB\xA4\xEF\xBB\xB3\xEF\xBA\xAD", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBB\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBB\xB9\xEF\xBA\x8D" };
 const char* MENU_LABELS_PAGE2_AR[9] = { "Wi-Fi \xEF\xBB\x9D\xEF\xBA\x8E\xEF\xBA\xBC\xEF\xBA\x97\xEF\xBA\x8D", "Wi-Fi \xEF\xBA\x94\xEF\xBB\xA4\xEF\xBA\x8B\xEF\xBA\x8E\xEF\xBB\x97", "Wi-Fi \xEF\xBB\x9E\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\xA4\xEF\xBA\x97", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAE\xEF\xBB\xA0\xEF\xBB\x8C\xEF\xBB\xA3", "\xEF\xBA\xB6\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBA\xB8\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x9C\xEF\xBA\x92\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBA\xEF\xBA\xA4\xEF\xBB\x93", "BT \xEF\xBA\xBA\xEF\xBA\xA4\xEF\xBB\x93", "\xEF\xBA\x95\xEF\xBB\xAE\xEF\xBA\xBC\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x92\xEF\xBB\xB4\xEF\xBB\x83", "\xEF\xBA\x95\xEF\xBB\xAE\xEF\xBA\xBB \xEF\xBA\xAA\xEF\xBB\x9F\xEF\xBB\xAE\xEF\xBB\xA3" };
 const char* MENU_LABELS_PAGE3_AR[9] = { "ASCII \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\xAE\xEF\xBA\xBB\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\x8C\xEF\xBB\x9F\xEF\xBA\x8D", "E \xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\x93\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBA\x87", "\xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBA\xAE\xEF\xBA\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x89\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\x98\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA1\xEF\xBA\x8E\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\x9D\xEF\xBB\xAE\xEF\xBA\xA3" };
@@ -2768,7 +2779,7 @@ const char* MENU_LABELS_PAGE4_AR[9] = { "\xEF\xBB\xAA\xEF\xBA\x92\xEF\xBB\xA8\xE
 const char* MENU_LABELS_PAGE5_AR[9] = { "BT \xEF\xBA\x94\xEF\xBA\xA3\xEF\xBB\xAE\xEF\xBB\x9F", "BT \xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x84\xEF\xBB\x93", "BT \xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\x8B", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAA\xEF\xBB\xAC\xEF\xBA\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\xA2\xEF\xBA\xB4\xEF\xBB\x98\xEF\xBB\xA3", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBA\x97\xEF\xBB\xAE\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBD\xEF\xBA\xAE\xEF\xBB\x8B", "Wi-Fi SDR" };
 const char* MENU_LABELS_PAGE6_AR[9] = { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" };
 const char* MENU_LABELS_PAGE7_AR[9] = { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xEF\xBA\xB2\xEF\xBB\xB3\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "Wastelad", "Atomic Command" };
-const char* MENU_LABELS_PAGE8_AR[9] = { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" };
+const char* MENU_LABELS_PAGE8_AR[9] = { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" };
 const char* SETTINGS_TITLES_ZH[10] = { "Wi-Fi \xE7\x94\xB5\xE6\xBA\x90", "\xE5\xB1\x8F\xE5\xB9\x95\xE4\xBA\xAE\xE5\xBA\xA6", "\xE8\x83\x8C\xE5\x85\x89\xE6\x97\xB6\xE9\x97\xB4", "\xE8\xA7\xA6\xE6\x8E\xA7\xE6\x8C\xAF\xE5\x8A\xA8", "\xE8\xA7\xA6\xE6\x8E\xA7\xE7\x81\xB5\xE6\x95\x8F\xE5\xBA\xA6", "\xE5\x85\x85\xE7\x94\xB5\xE7\x94\xB5\xE6\xB5\x81", "\xE6\xA8\xA1\xE5\x9D\x97\xE7\x94\xB5\xE6\xBA\x90", "\xE5\x94\xA4\xE9\x86\x92\xE6\x9D\xA1\xE4\xBB\xB6", "\xE7\x95\x8C\xE9\x9D\xA2\xE8\xAF\xAD\xE8\xA8\x80", "\xE7\x95\x8C\xE9\x9D\xA2\xE9\xA3\x8E\xE6\xA0\xBC" };
 const char* SETTINGS_TITLES_AR[10] = { "Wi-Fi \xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x83", "\xEF\xBA\x94\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x89\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xB3", "\xEF\xBA\x93\xEF\xBA\x80\xEF\xBA\x8E\xEF\xBA\xBF\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBA\x93\xEF\xBA\xAA\xEF\xBB\xA3", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAF\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBA\x98\xEF\xBB\xAB\xEF\xBA\x8D", "\xEF\xBA\xB2\xEF\xBB\xA4\xEF\xBB\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\xB4\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3", "\xEF\xBB\xA6\xEF\xBA\xA4\xEF\xBA\xB8\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xB4\xEF\xBA\x97", "\xEF\xBA\x94\xEF\xBB\x97\xEF\xBA\x8E\xEF\xBB\x84\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBA\x87", "\xEF\xBB\x85\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xB3\xEF\xBB\xB9\xEF\xBA\x8D \xEF\xBB\x81\xEF\xBB\xAD\xEF\xBA\xAE\xEF\xBA\xB7", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\x94\xEF\xBB\x90\xEF\xBB\x9F", "\xEF\xBA\x94\xEF\xBB\xAC\xEF\xBA\x9F\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\x82\xEF\xBB\xA4\xEF\xBB\xA7" };
 const char* LANG_NAMES_EN[UI_LANG_COUNT] = { "English", "Russian", "Chinese (Simp.)", "Arabic", "Persian", "Hebrew", "French", "German", "Italian", "Spanish", "Polish" };
@@ -2788,7 +2799,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "BT keyb", "BT mouse", "BT pres", "Color tab", "Resistors", "Volt div", "Note chart", "PCB trace", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC photo", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" },
     { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
   { // RU
     { "\xCA\xE0\xEB\xE5\xED\xE4\xE0\xF0\xFC", "\xCA\xE0\xEB\xFC\xEA.", "\xD7\xE0\xF1\xFB", "GPS", "\xC8\xCA \xEF\xF3\xEB\xFC\xF2", "\xD8\xE0\xE3\xEE\xEC\xE5\xF0", "\xD3\xEA\xEB\xEE\xED\xEE\xEC\xE5\xF0", "\xC7\xE5\xEC\xEB\xFF / \xD1\xEF\xF3\xF2\xED.", "\xCD\xE0\xF1\xF2\xF0\xEE\xE9\xEA\xE8" },
@@ -2798,7 +2809,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "BT \xEA\xEB\xE0\xE2.", "BT \xEC\xFB\xF8\xFC", "BT \xEF\xF0\xE5\xE7\xE5\xED\xF2.", "\xD2\xE0\xE1\xEB. \xF6\xE2\xE5\xF2\xEE\xE2", "\xD0\xE5\xE7\xE8\xF1\xF2\xEE\xF0\xFB", "\xC4\xE5\xEB\xE8\xF2\xE5\xEB\xFC U", "\xD2\xE0\xE1\xEB. \xED\xEE\xF2", "\xD8\xE8\xF0\xE8\xED\xE0 \xE4\xEE\xF0.", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC \xF4\xEE\xF2\xEE", "GPS SDR", "Lora SDR", "DTMF \xF2\xE0\xE1\xEB.", "DTMF \xE4\xE5\xEA\xEE\xE4.", "\xCC\xEE\xF0\xE7\xE5 \xE4\xE5\xEA.", "\xD1\xF2\xE0\xED\xE4. \xEC\xEE\xE4\xE5\xEB\xFC" },
     { "\xD8\xE0\xF5\xEC\xE0\xF2\xFB", "\xD8\xE0\xF8\xEA\xE8", "\xCF\xE0\xEA\xEC\xE0\xED", "\xC0\xF0\xEA\xE0\xED\xEE\xE8\xE4", "Flappy Bird", "Space Invaders", "\xD2\xE5\xF2\xF0\xE8\xF1", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
   { // ZH
     { "\xE6\x97\xA5\xE5\x8E\x86", "\xE8\xAE\xA1\xE7\xAE\x97\xE5\x99\xA8", "\xE6\x97\xB6\xE9\x92\x9F", "GPS", "\xE7\xBA\xA2\xE5\xA4\x96\xE9\x81\xA5\xE6\x8E\xA7", "\xE8\xAE\xA1\xE6\xAD\xA5\xE5\x99\xA8", "\xE5\x80\xBE\xE8\xA7\x92\xE4\xBB\xAA", "\xE5\x9C\xB0\xE7\x90\x83/\xE5\x8D\xAB\xE6\x98\x9F", "\xE8\xAE\xBE\xE7\xBD\xAE" },
@@ -2808,7 +2819,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "\xE8\x93\x9D\xE7\x89\x99\xE9\x94\xAE\xE7\x9B\x98", "\xE8\x93\x9D\xE7\x89\x99\xE9\xBC\xA0\xE6\xA0\x87", "\xE6\xBC\x94\xE7\xA4\xBA\xE9\x81\xA5\xE6\x8E\xA7", "\xE9\xA2\x9C\xE8\x89\xB2\xE8\xA1\xA8", "\xE7\x94\xB5\xE9\x98\xBB\xE8\x89\xB2\xE7\x8E\xAF", "\xE5\x88\x86\xE5\x8E\x8B\xE8\xAE\xA1\xE7\xAE\x97", "\xE9\x9F\xB3\xE7\xAC\xA6\xE8\xA1\xA8", "\xE8\xB5\xB0\xE7\xBA\xBF\xE5\xAE\xBD\xE5\xBA\xA6", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" },
     { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xE4\xBF\x84\xE7\xBD\x97\xE6\x96\xAF\xE6\x96\xB9\xE5\x9D\x97", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
   { // AR
     { "\xEF\xBB\xA2\xEF\xBB\xB3\xEF\xBB\xAE\xEF\xBB\x98\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\x94\xEF\xBA\x92\xEF\xBA\xB3\xEF\xBA\x8E\xEF\xBA\xA3", "\xEF\xBA\x94\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\x9F\xEF\xBA\x8D", "GPS", "IR \xEF\xBA\x95\xEF\xBB\xAE\xEF\xBB\xA4\xEF\xBB\xB3\xEF\xBA\xAD", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x84\xEF\xBA\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBA\xB0\xEF\xBB\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8D\xEF\xBA\xA9\xEF\xBA\x8D\xEF\xBA\xAA\xEF\xBB\x8B\xEF\xBB\xB9\xEF\xBA\x8D" },
@@ -2818,7 +2829,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "BT \xEF\xBA\x94\xEF\xBA\xA3\xEF\xBB\xAE\xEF\xBB\x9F", "BT \xEF\xBA\x93\xEF\xBA\xAD\xEF\xBA\x84\xEF\xBB\x93", "BT \xEF\xBA\xBD\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\x8B", "\xEF\xBB\xA5\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\x9F\xEF\xBB\xB7\xEF\xBA\x8D", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA3\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAA\xEF\xBB\xAC\xEF\xBA\xA0\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBB\xA2\xEF\xBA\xB4\xEF\xBB\x98\xEF\xBB\xA3", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBA\x97\xEF\xBB\xAE\xEF\xBB\xA8\xEF\xBB\x9F\xEF\xBA\x8D", "\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBB\xA4\xEF\xBB\x9F\xEF\xBA\x8D \xEF\xBA\xBD\xEF\xBA\xAE\xEF\xBB\x8B", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" },
     { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xEF\xBA\xB2\xEF\xBB\xB3\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
   { // FA
     { "\xEF\xBB\xA2\xEF\xAF\xBE\xEF\xBB\xAE\xEF\xBB\x98\xEF\xBA\x97", "\xEF\xBA\x8F\xEF\xBA\x8E\xEF\xBA\xB4\xEF\xBA\xA3\xEF\xBB\xA6\xEF\xAF\xBF\xEF\xBA\xB7\xEF\xBA\x8E\xEF\xBB\xA3", "\xEF\xBA\x96\xEF\xBB\x8B\xEF\xBA\x8E\xEF\xBA\xB3", "GPS", "IR \xEF\xBB\x9D\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBB\xA8\xEF\xAE\x90", "\xEF\xBA\xAD\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xBA\xB7\xEF\xBB\xA1\xEF\xBA\xAA\xEF\xBB\x97", "\xEF\xBA\x9E\xEF\xBB\xA8\xEF\xBA\xB3\xEF\xBA\x90\xEF\xAF\xBF\xEF\xBA\xB7", "\xEF\xBB\xA9\xEF\xBA\xAD\xEF\xBA\x8D\xEF\xBB\xAE\xEF\xBB\xAB\xEF\xBA\x8E\xEF\xBB\xA3/\xEF\xBB\xA6\xEF\xAF\xBF\xEF\xBB\xA3\xEF\xBA\xAF", "\xEF\xBA\x95\xEF\xBA\x8E\xEF\xBB\xA4\xEF\xAF\xBF\xEF\xBB\x88\xEF\xBB\xA8\xEF\xBA\x97" },
@@ -2828,7 +2839,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "BT \xEF\xBA\xA9\xEF\xBA\xAD\xEF\xBB\xAE\xEF\xBA\x92\xEF\xAF\xBF\xEF\xAE\x90", "BT \xEF\xBA\xB1\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\xA3", "BT \xEF\xBB\xAA\xEF\xBA\x8B\xEF\xBA\x8D\xEF\xBA\xAD\xEF\xBA\x8D", "\xEF\xAE\x93\xEF\xBB\xA7\xEF\xBA\xAD \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\x8E\xEF\xBB\xAB\xEF\xBA\x96\xEF\xBB\xA3\xEF\xBB\xAD\xEF\xBA\x8E\xEF\xBB\x98\xEF\xBB\xA3", "\xEF\xAE\x8A\xEF\xBA\x8E\xEF\xBA\x98\xEF\xBB\x9F\xEF\xBB\xAD \xEF\xBB\xA2\xEF\xAF\xBF\xEF\xBA\xB4\xEF\xBB\x98\xEF\xBA\x97", "\xEF\xBA\x96\xEF\xBB\xA7 \xEF\xBB\x9D\xEF\xBB\xAD\xEF\xBA\xAA\xEF\xBA\x9F", "\xEF\xBA\xAE\xEF\xAF\xBF\xEF\xBA\xB4\xEF\xBB\xA3 \xEF\xBA\xBD\xEF\xBA\xAE\xEF\xBB\x8B", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" },
     { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xEF\xBA\xB2\xEF\xAF\xBE\xEF\xBA\xAE\xEF\xBA\x98\xEF\xBA\x97", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
   { // HE
     { "\xD7\x94\xD7\xA0\xD7\xA9 \xD7\x97\xD7\x95\xD7\x9C", "\xD7\x9F\xD7\x95\xD7\x91\xD7\xA9\xD7\x97\xD7\x9E", "\xD7\x9F\xD7\x95\xD7\xA2\xD7\xA9", "GPS", "IR \xD7\x98\xD7\x9C\xD7\xA9", "\xD7\x9D\xD7\x99\xD7\x93\xD7\xA2\xD7\xA6 \xD7\x93\xD7\x9E", "\xD7\xA2\xD7\x95\xD7\xA4\xD7\x99\xD7\xA9 \xD7\x93\xD7\x9E", "\xD7\x9F\xD7\x99\xD7\x95\xD7\x95\xD7\x9C/\xD7\x90\"\xD7\x94\xD7\x93\xD7\x9B", "\xD7\xAA\xD7\x95\xD7\xA8\xD7\x93\xD7\x92\xD7\x94" },
@@ -2838,7 +2849,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "BT \xD7\xAA\xD7\x93\xD7\x9C\xD7\xA7\xD7\x9E", "BT \xD7\xA8\xD7\x91\xD7\x9B\xD7\xA2", "BT \xD7\xAA\xD7\x92\xD7\xA6\xD7\x9E", "\xD7\x9D\xD7\x99\xD7\xA2\xD7\x91\xD7\xA6 \xD7\xAA\xD7\x9C\xD7\x91\xD7\x98", "\xD7\x9D\xD7\x99\xD7\x93\xD7\x92\xD7\xA0", "\xD7\x97\xD7\xAA\xD7\x9E \xD7\xA7\xD7\x9C\xD7\x97\xD7\x9E", "\xD7\x9D\xD7\x99\xD7\x95\xD7\x95\xD7\xAA", "\xD7\x9A\xD7\x99\xD7\x9C\xD7\x95\xD7\x9E \xD7\x91\xD7\x97\xD7\x95\xD7\xA8", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF table", "DTMF decoder", "Morze decoder", "Standard Model" },
     { "Chess", "Checkers", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "\xD7\xA1\xD7\x99\xD7\xA8\xD7\x98\xD7\x98", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
   { // FR
     { "Calendrier", "Calcul.", "Horloge", "GPS", "T\xC3\xA9l\xC3\xA9""com. IR", "Podom\xC3\xA8tre", "Inclinom.", "Terre/Sat", "Param\xC3\xA8tres" },
@@ -2848,7 +2859,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "Clavier BT", "Souris BT", "Pr\xC3\xA9sent. BT", "Couleurs", "R\xC3\xA9sistances", "Div. tens.", "Notes mus.", "Piste PCB", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "Table DTMF", "D\xC3\xA9""cod. DTMF", "D\xC3\xA9""cod. Morse", "Mod. Standard" },
     { "\xC3\x89""checs", "Dames", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
   { // DE
     { "Kalender", "Rechner", "Uhr", "GPS", "IR-Fernbed.", "Schrittz.", "Neigung", "Erde/Sat", "Einstell." },
@@ -2858,7 +2869,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "BT-Tastat.", "BT-Maus", "BT-Pr\xC3\xA4sent.", "Farbtabelle", "Widerst.", "Spannungst.", "Notentab.", "Leiterbahn", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "DTMF-Tab.", "DTMF-Dek.", "Morse-Dek.", "Standardmod." },
     { "Schach", "Dame", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
   { // IT
     { "Calendario", "Calcol.", "Orologio", "GPS", "Telecom. IR", "Contapassi", "Inclinom.", "Terra/Sat", "Impostaz." },
@@ -2868,7 +2879,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "Tastiera BT", "Mouse BT", "Present. BT", "Colori", "Resistori", "Part. tens.", "Note mus.", "Traccia PCB", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "Tab. DTMF", "Dec. DTMF", "Dec. Morse", "Mod. Standard" },
     { "Scacchi", "Dama", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
   { // ES
     { "Calendario", "Calcul.", "Reloj", "GPS", "Mando IR", "Pod\xC3\xB3metro", "Inclin\xC3\xB3m.", "Tierra/Sat", "Ajustes" },
@@ -2878,7 +2889,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "Teclado BT", "Rat\xC3\xB3n BT", "Present. BT", "Colores", "Resistores", "Div. tens.", "Notas mus.", "Pista PCB", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "Tabla DTMF", "Dec. DTMF", "Dec. Morse", "Mod. Est\xC3\xA1ndar" },
     { "Ajedrez", "Damas", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
   { // PL
     { "Kalendarz", "Kalkul.", "Zegar", "GPS", "Pilot IR", "Krokomierz", "Pochy\xC5\x82om.", "Ziemia/Sat", "Ustawienia" },
@@ -2888,7 +2899,7 @@ const char* UI_MENU_LABELS[UI_LANG_COUNT][8][9] = {
     { "Klaw. BT", "Mysz BT", "Prezent. BT", "Kolory", "Rezystory", "Dziel. nap.", "Tabela nut", "\xC5\x9A""cie\xC5\xBCka PCB", "Wi-Fi SDR" },
     { "Wi-Fi CSI", "Wi-Fi AP", "NASA EPIC", "GPS SDR", "Lora SDR", "Tab. DTMF", "Dek. DTMF", "Dek. Morse", "Model Stand." },
     { "Szachy", "Warcaby", "Pac-Man", "Arkanoid", "Flappy Bird", "Space Invaders", "Tetris", "Wastelad", "Atomic Command" },
-    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "", "", "" },
+    { "Zeta Invaders", "Grognak & the Ruby Ruins", "Automatron", "Nuka Tapper", "OpenStreetMap", "TV Out", "Voice recorder", "", "" },
   },
 };
 
@@ -3055,6 +3066,11 @@ uint8_t chargeCurrentToAxpReg(uint16_t ma) {
 #define AXP2101_LDO0_DLDO1_SPK_MASK   0x80  // DLDO1 (bit 7): MAX98357A speaker amp SPK_VDD
 #define AXP2101_LDO0_ACTIVE_BASE_MASK (AXP2101_LDO0_CORE_MASK | AXP2101_LDO0_BLDO2_MASK) // 0x27 (DLDO1 OFF by default)
 
+// Forward declarations for Voice Recorder audio flags & shutdown (defined in app_voice_recorder.h)
+extern volatile bool voiceRecorderRecording;
+extern volatile bool voiceRecorderPlaying;
+void stopVoiceRecorderAll();
+
 // Gate MAX98357A speaker amplifier power (AXP2101 DLDO1, reg 0x90 bit 7) on demand
 void setSpeakerAmpPower(bool enable) {
   uint8_t ldoEn = readRegI2C(Wire, AXP2101_ADDR, 0x90);
@@ -3069,7 +3085,8 @@ void setSpeakerAmpPower(bool enable) {
 
 // Keep MAX98357A DLDO1 powered only while an audio playback engine is active
 void updateSpeakerAmpPower() {
-  bool needSpeaker = (sndGenPlaying || alertAudioPlaying || cwAudioPlaying || dtmfTablePlaying || gameSfxPlaying);
+  bool needSpeaker = (sndGenPlaying || alertAudioPlaying || cwAudioPlaying ||
+                      dtmfTablePlaying || gameSfxPlaying || voiceRecorderPlaying);
   if (needSpeaker != speakerAmpPowered) {
     setSpeakerAmpPower(needSpeaker);
   }
@@ -3089,7 +3106,8 @@ void applyAxp2101PowerSettings() {
   ldoEn = (uint8_t)(ldoEn | AXP2101_LDO0_ACTIVE_BASE_MASK);
   if (settingPowerGps)  ldoEn |= AXP2101_LDO0_BLDO1_GPS_MASK;  else ldoEn &= (uint8_t)(~AXP2101_LDO0_BLDO1_GPS_MASK);  // BLDO1 (bit 4): GPS
   if (settingPowerLora) ldoEn |= AXP2101_LDO0_ALDO4_LORA_MASK; else ldoEn &= (uint8_t)(~AXP2101_LDO0_ALDO4_LORA_MASK); // ALDO4 (bit 3): LoRa
-  bool needSpeaker = (sndGenPlaying || alertAudioPlaying || cwAudioPlaying || dtmfTablePlaying || gameSfxPlaying);
+  bool needSpeaker = (sndGenPlaying || alertAudioPlaying || cwAudioPlaying ||
+                      dtmfTablePlaying || gameSfxPlaying || voiceRecorderPlaying);
   if (needSpeaker)      ldoEn |= AXP2101_LDO0_DLDO1_SPK_MASK;  else ldoEn &= (uint8_t)(~AXP2101_LDO0_DLDO1_SPK_MASK);  // DLDO1 (bit 7): Speaker
   speakerAmpPowered = needSpeaker;
   writeRegI2C(Wire, AXP2101_ADDR, 0x90, ldoEn);
@@ -4610,6 +4628,29 @@ void drawMenuPage8IconSymbol(int8_t index, int16_t cx, int16_t cy) {
       canvas.fillRect(cx + 4, cy + 10, 4, 2, COLOR_SUBTEXT);
       break;
     }
+    case 6: { // Voice recorder: studio condenser microphone with grille, cradle, stand & red REC dot
+      // Microphone capsule
+      canvas.fillRoundRect(cx - 4, cy - 12, 9, 14, 4, COLOR_ACCENT);
+      canvas.drawRoundRect(cx - 4, cy - 12, 9, 14, 4, COLOR_TEXT);
+      // Capsule grille lines
+      canvas.drawFastHLine(cx - 3, cy - 8, 7, COLOR_BG);
+      canvas.drawFastHLine(cx - 3, cy - 5, 7, COLOR_BG);
+      canvas.drawFastHLine(cx - 3, cy - 2, 7, COLOR_BG);
+      // U-shaped cradle around lower capsule
+      canvas.drawFastVLine(cx - 7, cy - 4, 6, COLOR_TEXT);
+      canvas.drawFastVLine(cx + 7, cy - 4, 6, COLOR_TEXT);
+      canvas.drawFastHLine(cx - 7, cy + 2, 15, COLOR_TEXT);
+      canvas.drawFastHLine(cx - 6, cy + 3, 13, COLOR_SUBTEXT);
+      // Stand stem & base
+      canvas.fillRect(cx - 1, cy + 3, 3, 6, COLOR_TEXT);
+      canvas.fillRoundRect(cx - 6, cy + 9, 13, 3, 1, COLOR_TEXT);
+      // Acoustic wave accents on left & right
+      canvas.drawFastVLine(cx - 11, cy - 9, 7, COLOR_SUBTEXT);
+      canvas.drawFastVLine(cx + 11, cy - 9, 7, COLOR_SUBTEXT);
+      // Red REC indicator dot at top-right
+      canvas.fillCircle(cx + 9, cy - 11, 2, COLOR_RED);
+      break;
+    }
   }
 }
 
@@ -4867,6 +4908,7 @@ bool isMainMenuIconEnabled(uint8_t page, int8_t idx) {
     if (idx >= 0 && idx <= 3) return true; // Zeta Invaders, Grognak & the Ruby Ruins, Automatron, Nuka Tapper
     if (idx == 4) return settingWifiEnabled; // OpenStreetMap requires Wi-Fi
     if (idx == 5) return !batteryCharging;   // TV Out disabled while battery is charging
+    if (idx == 6) return true;               // Voice recorder (local PDM mic + MAX98357A + LittleFS/PSRAM)
     return false;
   }
   return false;
@@ -5473,6 +5515,133 @@ void handleTestWatchScreenTap(int16_t x, int16_t y);
 void handleTestWatchTouchDrag(int16_t x, int16_t y);
 void handleTestWatchTouchRelease();
 
+// Shared Flash Filesystem manager (used by Voice Recorder & Paint)
+// Automatically discovers any usable DATA filesystem partition (spiffs, ffat,
+// littlefs, storage, fs) so mounting succeeds across 16M FATFS, 8M SPIFFS,
+// Huge APP, and custom ESP32-S3 partition schemes.
+static bool flashFsMounted        = false;
+static bool flashFsUseFfat        = false;
+static char flashFsPartLabel[20]  = "";
+static char flashFsErrorMsg[36]   = "";
+
+static const esp_partition_t* flashFsFindBestDataPartition() {
+  const esp_partition_t* best = NULL;
+  esp_partition_iterator_t it = esp_partition_find(
+    ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, NULL
+  );
+  while (it != NULL) {
+    const esp_partition_t* p = esp_partition_get(it);
+    if (p != NULL && p->size >= 65536UL) {
+      bool isSystemData =
+        (p->subtype == ESP_PARTITION_SUBTYPE_DATA_OTA) ||
+        (p->subtype == ESP_PARTITION_SUBTYPE_DATA_PHY) ||
+        (p->subtype == ESP_PARTITION_SUBTYPE_DATA_NVS) ||
+        (p->subtype == ESP_PARTITION_SUBTYPE_DATA_COREDUMP) ||
+        (p->subtype == ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS) ||
+        (p->subtype == ESP_PARTITION_SUBTYPE_DATA_EFUSE_EM);
+      if (!isSystemData) {
+        bool isFsSubtype =
+          (p->subtype == ESP_PARTITION_SUBTYPE_DATA_SPIFFS) ||
+          (p->subtype == ESP_PARTITION_SUBTYPE_DATA_FAT) ||
+          ((uint8_t)p->subtype == 0x83U); // LittleFS subtype on ESP-IDF v5
+        bool isFsLabel =
+          (strcmp(p->label, "spiffs") == 0) ||
+          (strcmp(p->label, "littlefs") == 0) ||
+          (strcmp(p->label, "ffat") == 0) ||
+          (strcmp(p->label, "storage") == 0) ||
+          (strcmp(p->label, "fs") == 0) ||
+          (strcmp(p->label, "userfs") == 0);
+        if ((isFsSubtype || isFsLabel) && (best == NULL || p->size > best->size)) {
+          best = p;
+        }
+      }
+    }
+    it = esp_partition_next(it);
+  }
+  if (it != NULL) esp_partition_iterator_release(it);
+  return best;
+}
+
+bool flashFsEnsureMounted() {
+  if (flashFsMounted) return true;
+  flashFsErrorMsg[0] = '\0';
+
+  const esp_partition_t* part = flashFsFindBestDataPartition();
+  if (part == NULL) {
+    snprintf(flashFsErrorMsg, sizeof(flashFsErrorMsg), "No FS part! Pick 16M FATFS");
+    return false;
+  }
+
+  bool isFatPart = (part->subtype == ESP_PARTITION_SUBTYPE_DATA_FAT) ||
+                   (strcmp(part->label, "ffat") == 0);
+
+  // 1. Try non-destructive LittleFS mount first (works on spiffs, littlefs, and ffat)
+  if (LittleFS.begin(false, "/littlefs", 5, part->label)) {
+    flashFsMounted = true;
+    flashFsUseFfat = false;
+    strncpy(flashFsPartLabel, part->label, sizeof(flashFsPartLabel) - 1);
+    flashFsPartLabel[sizeof(flashFsPartLabel) - 1] = '\0';
+    return true;
+  }
+
+#if HAS_FFAT_FS
+  // 2. If partition is already formatted as FATFS, mount non-destructively via FFat
+  if (isFatPart && FFat.begin(false, "/ffat", 5, part->label)) {
+    flashFsMounted = true;
+    flashFsUseFfat = true;
+    strncpy(flashFsPartLabel, part->label, sizeof(flashFsPartLabel) - 1);
+    flashFsPartLabel[sizeof(flashFsPartLabel) - 1] = '\0';
+    return true;
+  }
+#endif
+
+  // 3. Unformatted/blank partition: format as LittleFS (fast superblock format, wear-leveled)
+  if (LittleFS.begin(true, "/littlefs", 5, part->label)) {
+    flashFsMounted = true;
+    flashFsUseFfat = false;
+    strncpy(flashFsPartLabel, part->label, sizeof(flashFsPartLabel) - 1);
+    flashFsPartLabel[sizeof(flashFsPartLabel) - 1] = '\0';
+    return true;
+  }
+
+#if HAS_FFAT_FS
+  // 4. Fallback: format and mount via FFat if LittleFS declines a FAT-subtype partition
+  if (isFatPart && FFat.begin(true, "/ffat", 5, part->label)) {
+    flashFsMounted = true;
+    flashFsUseFfat = true;
+    strncpy(flashFsPartLabel, part->label, sizeof(flashFsPartLabel) - 1);
+    flashFsPartLabel[sizeof(flashFsPartLabel) - 1] = '\0';
+    return true;
+  }
+#endif
+
+  snprintf(flashFsErrorMsg, sizeof(flashFsErrorMsg), "FS mount err (%s)", part->label);
+  return false;
+}
+
+fs::FS& flashFs() {
+#if HAS_FFAT_FS
+  if (flashFsUseFfat) return FFat;
+#endif
+  return LittleFS;
+}
+
+size_t flashFsTotalBytes() {
+  if (!flashFsMounted) return 0U;
+#if HAS_FFAT_FS
+  if (flashFsUseFfat) return FFat.totalBytes();
+#endif
+  return LittleFS.totalBytes();
+}
+
+size_t flashFsUsedBytes() {
+  if (!flashFsMounted) return 0U;
+#if HAS_FFAT_FS
+  if (flashFsUseFfat) return FFat.usedBytes();
+#endif
+  return LittleFS.usedBytes();
+}
+
 // Extracted modules (62 headers: boot splash + all 61 app modules: Clock, Calc, Calendar, GPS, IR,
 // Step counter, Wi-Fi AP, NASA EPIC, Settings, Weather, GPS SDR, Lora SDR, Inclinometer,
 // Earth/Sat, Sun activity, DTMF table, DTMF decoder, Morze decoder, Wi-Fi connect, Wi-Fi list,
@@ -5552,6 +5721,7 @@ void handleTestWatchTouchRelease();
 #include "app_grognak.h"
 #include "app_automatron.h"
 #include "app_nuka_tapper.h"
+#include "app_voice_recorder.h"
 
 // Earth/Sat functions extracted to app_earth_sat.h
 // Step counter functions extracted to app_step_counter.h
@@ -6277,6 +6447,7 @@ void startAlertRingtone(AlertRingtone tone) {
   stopCwToneAudio();
   stopGameSfx();
   stopSoundSpectrometer();
+  stopVoiceRecorderAll();
   stopAlertRingtone();
 
   // Power ON MAX98357A speaker amplifier rail (AXP2101 DLDO1) for Alarm/Timer ringtone
@@ -6747,6 +6918,7 @@ void startCwToneAudio(float freqHz, float gain) {
   stopDtmfTablePlayback();
   stopDtmfDecoder();
   stopMorseDecoder();
+  stopVoiceRecorderAll();
   stopAlertRingtone();
 
   cwToneFreqHz = freqHz;
@@ -7089,8 +7261,9 @@ void playGameSfx(GameSfxId id) {
   if (!settingSoundEnabled || settingSoundVolume == 0 || id == SFX_NONE || (uint8_t)id >= SFX_COUNT) {
     return;
   }
-  // Do not interrupt active system alarms or dedicated audio lab generators
-  if (sndGenPlaying || alertAudioPlaying || cwAudioPlaying || dtmfTablePlaying) {
+  // Do not interrupt active system alarms, dedicated audio lab generators, or Voice Recorder
+  if (sndGenPlaying || alertAudioPlaying || cwAudioPlaying ||
+      dtmfTablePlaying || voiceRecorderRecording || voiceRecorderPlaying) {
     return;
   }
 
@@ -7422,6 +7595,9 @@ void renderCurrentScreen() {
       break;
     case SCREEN_TV_OUT:
       drawTvOutScreen();
+      break;
+    case SCREEN_VOICE_RECORDER:
+      drawVoiceRecorderScreen();
       break;
   }
   if (activeAlertType != ALERT_NONE) {
@@ -7928,6 +8104,9 @@ void handleScreenTap(int16_t x, int16_t y) {
           } else if (i == 5) {
             currentScreen = SCREEN_TV_OUT;
             renderCurrentScreen();
+          } else if (i == 6) {
+            enterVoiceRecorderScreen();
+            renderCurrentScreen();
           }
           break;
         }
@@ -8145,6 +8324,9 @@ void handleScreenTap(int16_t x, int16_t y) {
   else if (currentScreen == SCREEN_TV_OUT) {
     handleTvOutScreenTap(x, y);
   }
+  else if (currentScreen == SCREEN_VOICE_RECORDER) {
+    handleVoiceRecorderScreenTap(x, y);
+  }
 }
 
 // ============================================================================
@@ -8219,6 +8401,7 @@ void disableRadiosForLightSleep() {
   stopDtmfTablePlayback();
   stopDtmfDecoder();
   stopMorseDecoder();
+  stopVoiceRecorderAll();
   testWatchStopAll();
   if (tvOutEnabled) {
     stopTvOutMode();
@@ -8741,6 +8924,16 @@ void updateTouchAndBacklight() {
     return;
   }
 
+  // Keep display awake while Voice Recorder is actively recording or playing back
+  if (voiceRecorderRecording || voiceRecorderPlaying) {
+    lastTouchMs = now;
+    if (blState == BL_STATE_HALF) {
+      blState = BL_STATE_FULL;
+      tft.setBrightness(getFullBrightnessPwm());
+    }
+    return;
+  }
+
   // If 0 seconds selected, keep backlight on permanently and keep lastTouchMs fresh
   if (settingDisplayLightSec == 0) {
     lastTouchMs = millis();
@@ -8790,7 +8983,7 @@ void showBootSplashScreen() {
 
 // Launch configured startup application on power-on (default: Main menu)
 void launchStartApplication(uint8_t screenId) {
-  if (screenId > (uint8_t)SCREEN_TV_OUT || screenId == (uint8_t)SCREEN_MAIN_MENU) {
+  if (screenId > (uint8_t)SCREEN_VOICE_RECORDER || screenId == (uint8_t)SCREEN_MAIN_MENU) {
     currentScreen = SCREEN_MAIN_MENU;
     return;
   }
@@ -9119,6 +9312,9 @@ void launchStartApplication(uint8_t screenId) {
         currentScreen = SCREEN_MAIN_MENU;
       }
       break;
+    case SCREEN_VOICE_RECORDER:
+      enterVoiceRecorderScreen();
+      break;
     default:
       currentScreen = target;
       break;
@@ -9419,6 +9615,10 @@ void loop() {
   // OpenStreetMap deferred tile fetch & periodic auto-refresh scheduler
   if (currentScreen == SCREEN_OPENSTREETMAP) {
     updateOpenStreetMap();
+  }
+  // Voice Recorder Core-1 PSRAM <-> Flash ring pump & live waveform refresh
+  if (currentScreen == SCREEN_VOICE_RECORDER || voiceRecorderRecording || voiceRecorderPlaying) {
+    updateVoiceRecorder();
   }
   if (now - lastRtcReadMs >= 1000UL) {
     lastRtcReadMs = now;

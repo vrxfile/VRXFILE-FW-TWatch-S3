@@ -133,7 +133,7 @@ void loadWatchSettings() {
   settingClockFace = (savedClkFace < CLOCK_FACE_COUNT) ? savedClkFace : 0;
 
   uint8_t savedStartApp = settingsPrefs.getUChar("start_app", (uint8_t)SCREEN_MAIN_MENU);
-  settingStartApp = (savedStartApp <= (uint8_t)SCREEN_TV_OUT)
+  settingStartApp = (savedStartApp <= (uint8_t)SCREEN_VOICE_RECORDER)
                       ? savedStartApp
                       : (uint8_t)SCREEN_MAIN_MENU;
 
@@ -194,7 +194,7 @@ void saveWatchSettings() {
   settingLoraFreqMhz = sanitizeLoraFreqMhz(settingLoraFreqMhz);
   settingCpuFreqMhz  = sanitizeCpuFreqMhz(settingCpuFreqMhz);
   if (settingClockFace >= CLOCK_FACE_COUNT) settingClockFace = 0;
-  if (settingStartApp > (uint8_t)SCREEN_TV_OUT) settingStartApp = (uint8_t)SCREEN_MAIN_MENU;
+  if (settingStartApp > (uint8_t)SCREEN_VOICE_RECORDER) settingStartApp = (uint8_t)SCREEN_MAIN_MENU;
   if (settingSoundVolume > 100) settingSoundVolume = 100;
   if (settingMenuDesign != MENU_DESIGN_PIPBOY) settingMenuDesign = MENU_DESIGN_ICONS;
 
@@ -257,7 +257,7 @@ struct StartAppOption {
   const char* label;
 };
 
-#define START_APP_OPT_COUNT    70
+#define START_APP_OPT_COUNT    71
 #define START_APP_VISIBLE_ROWS 5
 
 static const StartAppOption START_APP_OPTIONS[START_APP_OPT_COUNT] = {
@@ -330,7 +330,8 @@ static const StartAppOption START_APP_OPTIONS[START_APP_OPT_COUNT] = {
   { (uint8_t)SCREEN_AUTOMATRON,      "Automatron" },
   { (uint8_t)SCREEN_NUKA_TAPPER,     "Nuka Tapper" },
   { (uint8_t)SCREEN_OPENSTREETMAP,   "OpenStreetMap" },
-  { (uint8_t)SCREEN_TV_OUT,          "TV Out" }
+  { (uint8_t)SCREEN_TV_OUT,          "TV Out" },
+  { (uint8_t)SCREEN_VOICE_RECORDER,  "Voice recorder" }
 };
 
 uint8_t findStartAppOptionIdx(uint8_t screenId) {

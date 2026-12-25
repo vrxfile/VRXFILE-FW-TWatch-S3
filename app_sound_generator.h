@@ -111,6 +111,7 @@ void startSoundGenerator() {
   stopCwToneAudio();
   stopGameSfx();
   stopSoundSpectrometer();
+  stopVoiceRecorderAll();
   if (sndGenPlaying) return;
 
   // Power ON MAX98357A speaker amplifier rail (AXP2101 DLDO1) only when audio starts
